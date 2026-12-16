@@ -1,0 +1,23 @@
+kong-plugin-waiting-room
+Copyright 2026 xuantu55
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by Kong Inc.:
+
+  kong-redis-cluster 1.8.0 (https://github.com/Kong/resty-redis-cluster,
+  rock kong-redis-cluster 1.8.0-0), Apache License 2.0, copyright Kong Inc.
+  and its contributors. Vendored, in modified form, under
+  kong/plugins/waiting-room/vendor/ (its license text is in
+  kong/plugins/waiting-room/vendor/LICENSE; the changes are described in
+  kong/plugins/waiting-room/vendor/README.md). Modifications against upstream
+  1.8.0:
+
+    - require rewrite: `resty.xmodem` is loaded from the plugin's own
+      namespace (`kong.plugins.waiting-room.vendor.resty.xmodem`)
+    - multi-key same-slot `eval`/`evalsha`
+    - `NOSCRIPT` returned without a slot refresh
+    - slot-fetch walk continues past a failed check
+    - refresh lock wait (`refresh_lock_timeout`) and single-flight refresh
+    - per-worker slot maps with a shared change hint (rewritten routing,
+      hard walk deadline, refresh limiter)

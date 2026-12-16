@@ -1,0 +1,19 @@
+_format_version: "3.0"
+services:
+  - name: example
+    url: http://127.0.0.1:1
+    routes:
+      - name: example-route
+        paths: ["/"]
+plugins:
+  - name: waiting-room
+    service: example
+    config:
+      strategy: redis
+      wait_mode: polling
+      redis:
+        mode: standalone
+        host: redis
+        port: 6379
+        password: sixteen-char-nested-secret
+      queue_token_secret: sixteen-char-token-secret

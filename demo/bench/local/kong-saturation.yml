@@ -1,0 +1,53 @@
+_format_version: "3.0"
+
+services:
+  - name: backend-service
+    url: http://backend:9999
+    connect_timeout: 5000
+    write_timeout: 60000
+    read_timeout: 60000
+
+routes:
+  - name: example-route
+    service: backend-service
+    paths:
+      - /example
+  - name: control-route
+    service: backend-service
+    paths:
+      - /control
+
+plugins:
+  - name: waiting-room
+    route: example-route
+    enabled: true
+    config:
+      strategy: redis
+      wait_mode: polling
+      limit: 10
+      lease_ttl: 30
+      redis:
+        host: redis
+        port: 6379
+        password: local-benchmark-redis-password
+        keepalive_pool_size: 200
+      fail_policy: fail_closed
+      include_metrics: false
+      include_position: true
+      include_eta: true
+      queue_max_size: 20000
+      queue_timeout: 120
+      retry_after: 0.5
+      polling_idle_timeout: 10
+      enable_adaptive_eta: true
+      adaptive_eta_shared_redis_enabled: true
+      adaptive_eta_ewma_alpha: 0.2
+      adaptive_eta_cache_ttl: 2
+      enable_adaptive_retry_after: true
+      adaptive_retry_after_min: 0.2
+      adaptive_retry_after_max: 2
+      adaptive_retry_after_factor: 0.4
+      poll_hint_idle_safety_margin: 0.5
+      queue_token_secret: local-benchmark-only-not-for-production
+      fifo_mode: relaxed
+      claim_window: 0

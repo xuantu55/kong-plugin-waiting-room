@@ -1,0 +1,106 @@
+services:
+  backend:
+    image: python:3.11-slim
+    command: python /app/backend.py
+    environment:
+      SLEEP_MIN: "${BACKEND_SLEEP_MIN:-0.05}"
+      SLEEP_MAX: "${BACKEND_SLEEP_MAX:-0.05}"
+      PORT: "9999"
+    volumes:
+      - ./backend.py:/app/backend.py:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:9999/_stats')
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDISCLI_AUTH: local-benchmark-redis-password
+    command:
+      - redis-server
+      - --requirepass
+      - local-benchmark-redis-password
+      - --notify-keyspace-events
+      - Ex
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  kong: &kong
+    image: "${KONG_BENCH_IMAGE:?set KONG_BENCH_IMAGE to the locally built plugin image}"
+    pull_policy: never
+    environment: &kong-environment
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /etc/kong/kong.yml
+      KONG_PLUGINS: bundled,waiting-room
+      KONG_NGINX_HTTP_LUA_SHARED_DICT: waiting_room_store 50m
+      KONG_NGINX_WORKER_PROCESSES: "1"
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_ADMIN_LISTEN: "off"
+      KONG_STATUS_LISTEN: "off"
+      KONG_LOG_LEVEL: warn
+      KONG_TRACING_INSTRUMENTATIONS: "off"
+      KONG_TRACING_SAMPLING_RATE: "0"
+    volumes:
+      - "${KONG_CONFIG_FILE:-./bench/local/kong-saturation.yml}:/etc/kong/kong.yml:ro"
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 45
+
+  kong-2:
+    <<: *kong
+    environment:
+      <<: *kong-environment
+
+  kong-3:
+    <<: *kong
+    environment:
+      <<: *kong-environment
+
+  kong-4:
+    <<: *kong
+    environment:
+      <<: *kong-environment
+
+  lb:
+    image: nginx:alpine
+    volumes:
+      - ./bench/local/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      kong:
+        condition: service_healthy
+      kong-2:
+        condition: service_healthy
+      kong-3:
+        condition: service_healthy
+      kong-4:
+        condition: service_healthy
+
+  k6:
+    image: "${K6_IMAGE:-grafana/k6:0.54.0}"
+    pull_policy: never
+    environment:
+      K6_WEB_DASHBOARD: "false"
+    volumes:
+      - ./bench:/bench:ro
+    depends_on:
+      - lb
