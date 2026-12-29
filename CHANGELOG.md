@@ -8,6 +8,8 @@ follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 
 - Tested: another version of the plugin while people wait, and the way back. The
   README says how to go from one 2.x to the next.
+- Tested: other settings while people wait. The README says for each setting
+  what that means for them.
 
 ## [2.0.0-rc.4] - 2026-12-30
 

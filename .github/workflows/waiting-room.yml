@@ -71,6 +71,7 @@ jobs:
       # With a database, and with a control plane.
       - run: docker pull -q postgres:17 && python3 spec/waiting-room/e2e/modes.py
       - run: python3 spec/waiting-room/e2e/upgrade.py
+      - run: python3 spec/waiting-room/e2e/settings.py
       - run: python3 spec/waiting-room/e2e/browser.py
       - run: python3 spec/waiting-room/e2e/alerts.py
       # The rocks of this plugin and of the guard, installed together.

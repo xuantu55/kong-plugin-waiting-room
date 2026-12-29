@@ -218,7 +218,7 @@ Without identity, `queue_endpoint` returns 401 `identity_missing` (even when `en
 
 The plugin cannot be set on a consumer. Protocols: `http` and `https`.
 
-Instances with the same `queue`, `redis` and `redis.key_prefix` are one queue. Give them the same settings: while they differ, the rate lies between the two values and `config_conflict` is 1.
+Instances with the same `queue`, `redis` and `redis.key_prefix` are one queue. Give them the same settings: while `admit_rate` differs, the rate lies between the two values. `config_conflict` is 1 while `admit_rate`, `claim_window`, `max_queue` or `ticket_ttl` differ, and on a node where two plugins with the same `queue` have it in different places in Redis. It does not see other differences.
 
 | Field | Default | Role | Rules |
 |-------|---------|------|-------|
@@ -263,6 +263,23 @@ Instances with the same `queue`, `redis` and `redis.key_prefix` are one queue. G
 - `pass_ttl`: longer than the time a user needs to finish the flow after admission, and at least `claim_window + 10` seconds.
 - `ticket_ttl`: how long a user may be away without polling. It does not limit the wait: a user who keeps asking gets a new ticket in time.
 - `max_queue`: divide it by `admit_rate` for the longest wait in seconds. The default at 50 per second is about 33 minutes.
+
+## Changing the settings
+
+You can change the settings while people wait. Give every node the same ones. After a change of `admit_rate`, `claim_window`, `max_queue` or `ticket_ttl`, `config_conflict` is 1 until 30 s after the last node has it. It does not tell when nodes differ in the other settings.
+
+| Setting | What it means for people who wait |
+|---------|-----------------------------------|
+| `admit_rate` | They keep their place, and the queue goes at the new rate at once. After a rise, up to about 20% more than the new rate can come in during 10 s, once: people with a long wait ask only every 8 s, so some hear late that it is their turn. |
+| `max_queue` | They keep their place, even when more people wait than the new value allows. New guests get `queue_full` until there is room. |
+| `claim_window` | Shorter: a turn that has been open for longer than the new time is lost (`ticket_expired`). While nodes differ, the shorter time holds. Longer: a turn that is still open stays open for the new time, a lost one does not come back. Appointments stay as they are. |
+| `ticket_ttl`, `pass_ttl` | Nothing. The new value is for tickets and passes given from now on. |
+| `enforce` | See [Rollout](#rollout). |
+| `signing_keys` | See [Changing a signing key](#changing-a-signing-key). |
+| Address, login or timeout of the same Redis | They keep their place. After a change of the address, a node may answer 503 `unavailable` for a moment. |
+| `redis.key_prefix`, `redis.database`, or another Redis | This is another queue. They get `ticket_expired` and must take a new number, in the order in which they ask. Before that, everybody gets 503 `unavailable` for about 8 s, unless other nodes use the queue in the new place already. Passes stay good. |
+| `queue` | This is another queue too, and tickets and passes from before are refused at once (`ticket_invalid`, `pass_invalid`). They must take a new number; for about 8 s they get 503 `unavailable` when they ask for one, unless the queue with that name is in use already. |
+| `identity` | A user who has another identity afterwards is another user: tickets and passes from before are refused. |
 
 ## Changing a signing key
 
@@ -353,7 +370,7 @@ They need Kong's `prometheus` plugin. No user id is in a metric or a log line. E
 | `kong_waiting_room_waiting` | gauge | `queue` | Numbers whose turn has not come, also of people who left |
 | `kong_waiting_room_sync_age_seconds` | gauge | `queue` | Seconds since the last Redis command on this node got a reply |
 | `kong_waiting_room_recovering` | gauge | `queue` | `1` while Redis data is recovering |
-| `kong_waiting_room_config_conflict` | gauge | `queue` | `1` when nodes or plugin instances disagree on queue settings |
+| `kong_waiting_room_config_conflict` | gauge | `queue` | `1` when nodes or plugin instances disagree on `admit_rate`, `claim_window`, `max_queue` or `ticket_ttl`, or when a node has this queue in two places in Redis |
 | `kong_waiting_room_enforce` | gauge | `queue` | `1` when guests really wait, `0` when `enforce` is off in every `queue_endpoint` of the queue |
 | `kong_waiting_room_issued_total` | counter | `queue` | Numbers given out |
 | `kong_waiting_room_admitted_total` | counter | `queue` | Passes given out (not people: a guest who asks again while the turn is open counts twice) |

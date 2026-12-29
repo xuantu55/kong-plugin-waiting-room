@@ -74,7 +74,10 @@ def kong(folder, *cmd, options=()):
         capture_output=True, text=True)
 
 
-rows = {m[0].strip("`"): line for line in text.splitlines() if line.startswith("| `") for m in [re.findall(r"`[^`]+`", line)]}
+# "Changing the settings" names the same fields once more, for another question.
+before, title, after = text.partition("## Changing the settings\n")
+changing, more, after = after.partition("\n## ")
+rows = {m[0].strip("`"): line for line in (before + more + after).splitlines() if line.startswith("| `") for m in [re.findall(r"`[^`]+`", line)]}
 CACHE = pathlib.Path.home() / ".cache"      # below the home: Docker on a Mac sees it
 CACHE.mkdir(exist_ok=True)      # a new machine has none
 with tempfile.TemporaryDirectory(dir=CACHE) as d:
@@ -90,6 +93,8 @@ with tempfile.TemporaryDirectory(dir=CACHE) as d:
             bad.append(f"config field `{f}` has no row in a table")
         elif default and f"`{default}`" not in rows[f]:
             bad.append(f"the row of `{f}` does not give its default `{default}`")
+        if f != "role" and "`" + re.split(r"[.\[]", f)[0] not in changing:
+            bad.append(f"what a change of `{f}` means for people who wait is not said")
 
     # Metrics, with the prefix that prometheus shows.
     lua = (P / "metrics.lua").read_text()
