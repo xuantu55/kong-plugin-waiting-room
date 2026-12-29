@@ -4,6 +4,15 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Works with Kong 3.5.0 to 3.8.0 as well. LuaRocks installs `lua-resty-jwt` for
+  a Kong older than 3.8. A Kong older than 3.5 gets a line in the log that says
+  why its queues do not open.
+- The README has a Dockerfile for an image with the plugin. The way it told
+  before, `--tree` with `--deps-mode=all`, replaced LuaRocks' list of what Kong
+  has, so a later `luarocks install` in that image could install it again.
+
 ## [2.0.0-rc.3] - 2026-12-30
 
 - `tools/fake-server/client.js`: a sample client for the browser, with an

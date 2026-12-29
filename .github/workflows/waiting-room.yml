@@ -71,6 +71,27 @@ jobs:
       # The rocks of this plugin and of the guard, installed together.
       - run: python3 spec/waiting-room/test_rock.py
 
+  # An older Kong: the rocks as a user installs them, and the main flows.
+  older:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kong: ["3.5.0", "3.6.1", "3.7.1", "3.8.0"]
+    env:
+      KONG_IMAGE: kong:${{ matrix.kong }}
+      WR_GUARD: ${{ github.workspace }}/guard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: xuantu55/kong-plugin-backend-guard
+          ref: v0.1.2
+          path: guard
+      - run: docker pull -q "$KONG_IMAGE" && docker pull -q redis:7.2
+      - run: python3 spec/waiting-room/test_rock.py
+
   real:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

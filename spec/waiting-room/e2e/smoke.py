@@ -338,6 +338,15 @@ def guard_redis_down():
         return "of %d at once, with a limit of %d, by node: %s before, %s without Redis, %s after" % (len(crowd), limit, before, away, after)
 
 
+def ahead(rig, node):
+    """Seconds that the clock of the containers is ahead of the one here. Docker on a Mac has its own, and 0.6 s has been seen."""
+    tries = []
+    for _ in range(5):
+        before, there, after = rig.now(), float(rig.exec(node, "date", "+%s.%N")), rig.now()
+        tries.append((after - before, there - (before + after) / 2))
+    return min(tries)[1]
+
+
 def guard_pass_expired():
     """The guard stays full for longer than a pass lives: 429 with the pass, then 403 pass_expired, then the guest queues once more and gets through."""
     with Rig() as rig:
@@ -372,8 +381,8 @@ def guard_pass_expired():
         eq(len(refused), 1, "answers pass_expired: %s" % [x[0] for x in api])
         eq({x for x in api[:refused[0]]}, {(busy, old)}, "until the pass ended")
         # Up to the first refusal there are only calls of the API, so the times go with them. 5 s: the leeway of the plugin.
-        # 0.5 s: the clock here and the one of the containers.
-        end = claims(old)["exp"] + 5
+        # 0.5 s: what is left of the two clocks.
+        end = claims(old)["exp"] + 5 - ahead(rig, "k1")
         eq(times[refused[0] - 1][0] <= end + 0.5, True, "the last try that the old pass was good for came %.1f s after its end" % (times[refused[0] - 1][0] - end))
         eq(times[refused[0]][1] > end - 0.5, True, "pass_expired came %.1f s too early" % (end - times[refused[0]][1]))
         new = alice.pass_token

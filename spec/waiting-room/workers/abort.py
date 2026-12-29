@@ -69,7 +69,7 @@ for line in io.lines(arg[1]) do
   local wait, first, last = line:match("(%S+) (%S+) (%S+)")
   threads[#threads + 1] = ngx.thread.spawn(function()
     local s = ngx.socket.tcp(); s:settimeouts(10000, 10000, 10000)
-    local ok, err = s:connect(arg[2], 8000)
+    local ok, err = s:connect(arg[2], tonumber(arg[3]))
     if ok then ok, err = s:send(bytes(first)) end
     if not ok then bad = bad + 1; print(err) return end
     ngx.sleep(tonumber(wait))
@@ -140,7 +140,9 @@ def abort(version):
         env = lasting_marks(rig)
         config["services"].append({"name": "inside", "url": "http://127.0.0.1:1", "routes": [{"name": "inside", "paths": ["/inside"]}],
                                    "plugins": [{"name": "pre-function", "config": {"access": [INSIDE]}}]})
-        rig.kong("k1", config, workers=4, env={**env, "KONG_UNTRUSTED_LUA": "on", "KONG_PROXY_LISTEN": "0.0.0.0:8000 http2 reuseport backlog=16384"})
+        # Before Kong 3.6, a port that speaks HTTP/2 without TLS speaks nothing else.
+        rig.kong("k1", config, workers=4, env={**env, "KONG_UNTRUSTED_LUA": "on",
+                 "KONG_PROXY_LISTEN": "0.0.0.0:8000 reuseport backlog=16384, 0.0.0.0:8002 http2 reuseport backlog=16384"})
         open_queue(rig, ["k1"])
         rig.delay(1)
         time.sleep(1.5)
@@ -178,7 +180,7 @@ def abort(version):
                 request, end = build(p.login(), i % 2 == 0)
                 lines.append("%.3f %s %s\n" % (dice.uniform(0.05, LONGEST), request.hex(), end.hex() or "-"))
             (rig.dir / ("guests%d" % turn)).write_text("".join(lines))
-            eq(rig.exec("clients", "resty", "-c", "2048", "/rig/clients.lua", "/rig/guests%d" % turn, rig.ip("k1")), "%d sent" % GUESTS, "requests")
+            eq(rig.exec("clients", "resty", "-c", "2048", "/rig/clients.lua", "/rig/guests%d" % turn, rig.ip("k1"), {1: "8000", 2: "8002"}[version]), "%d sent" % GUESTS, "requests")
             # A guest who hangs up at once may be gone before Kong has read anything, on a busy machine. Kong logs each request that it
             # got: just as many numbers must be out.
             until("a number for each POST in the log", lambda: seen()[0] - posts == seen()[1] - before >= GUESTS * 0.9, 20, 0.2)

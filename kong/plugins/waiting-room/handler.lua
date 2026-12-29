@@ -51,6 +51,10 @@ function handler:init_worker()
   local new_id = id_maker()
   E = queue_endpoint.new({ metrics = m, new_id = new_id })
   if process.type() ~= "worker" then return end
+  if kong.version_num < 3005000 then
+    ngx.log(ngx.ERR, "waiting-room: no queue opens, this needs Kong 3.5 or later")  -- an older one never calls `configure`
+    return
+  end
   local dict, locks = ngx.shared[DICT], ngx.shared.kong_locks
   if not dict then
     ngx.log(ngx.WARN, "waiting-room: the shared dict ", DICT, " is missing, queues answer 503")

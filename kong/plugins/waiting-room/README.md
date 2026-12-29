@@ -14,15 +14,31 @@ Kong plugin that lets signed-in users wait in a numbered queue before they reach
 
 ## Install
 
+The plugin needs Kong 3.5 or later. An older Kong does not call the function that hands a plugin its configuration: the plugin logs an error when a worker starts, and no queue opens. A valid request to a `queue_endpoint` then gets 503 `unavailable`, or a pass with `enforce: false`.
+
 1. Install from a checkout:
 
    ```bash
    luarocks make kong-plugin-waiting-room-2.0.0rc3-1.rockspec
    ```
 
-   This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, for which LuaRocks needs `curl` or `wget`. Use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/waiting-room/`; it holds all the Lua code of the plugin.
+   This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, for which LuaRocks needs `curl` or `wget`, and `lua-resty-jwt` 0.2.3 when Kong is older than 3.8, the first version that has it. Use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/waiting-room/`; it holds all the Lua code of the plugin. A Kong older than 3.8 then still needs `lua-resty-jwt`.
 
-   To install into a tree of its own (`--tree`) and copy that into a Kong image, add `--deps-mode=all`. Without it the tree also gets another version of `lua-resty-openssl`, which then replaces the one of Kong.
+   To build an image, let LuaRocks run in `kong:3.9.5`, which has 3.12, and copy the result into your version of Kong, here 3.9.1:
+
+   ```dockerfile
+   FROM kong:3.9.5 AS rocks
+   USER root
+   RUN apt-get update && apt-get install -y curl
+   COPY --from=kong:3.9.1 /usr/local/lib/luarocks/rocks-5.1/ /rocks/lib/luarocks/rocks-5.1/
+   COPY . /src
+   RUN cd /src && luarocks make --tree /rocks *.rockspec
+
+   FROM kong:3.9.1
+   COPY --from=rocks /rocks/ /usr/local/
+   ```
+
+   The first `COPY` gives LuaRocks the list of what your Kong has. Without it, the tree also gets another version of `lua-resty-openssl`, which then replaces the one of Kong, and the list that the image ends up with names no library of Kong.
 
 2. Enable the plugin:
 

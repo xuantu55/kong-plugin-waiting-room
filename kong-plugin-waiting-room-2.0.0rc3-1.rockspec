@@ -12,10 +12,11 @@ description = {
   license = "Apache-2.0",
 }
 
--- The other modules it requires (resty.jwt, resty.redis, resty.random, resty.lock,
--- cjson) come with Kong and OpenResty.
+-- Kong has lua-resty-jwt 0.2.3 from 3.8 on. The other modules it requires (resty.redis,
+-- resty.random, resty.lock, cjson) come with every Kong and OpenResty.
 dependencies = {
   "lua >= 5.1",
+  "lua-resty-jwt == 0.2.3",
   "kong-redis-cluster == 1.8.0",
 }
 

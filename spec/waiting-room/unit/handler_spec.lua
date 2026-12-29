@@ -39,6 +39,7 @@ local function start(o)
   now = { logs = {}, starts = 0, evals = 0, fresh = {}, process = o.process or "worker", no_timer = o.no_timer, eval = function() return reply() end }
   ngx.shared = { kong_locks = real.kong_locks, kong_waiting_room = not o.no_dict and real.kong_waiting_room or nil }
   _G.kong = {
+    version_num = o.kong or 3005000,
     configuration = { prefix = "/tmp", loaded_plugins = o.plugins or {} },
     log = setmetatable({}, { __call = function(_, ...) sink(...) end, __index = function() return sink end }),
     vault = { update = function(t) now.fresh[#now.fresh + 1] = t; if now.vault_breaks then error("vault") end return t end },
@@ -87,6 +88,11 @@ it("T12.1 without the dict: one warning, the queue answers 503, passes are still
   local pass = require(P .. "token").sign_pass({ KEY }, { q = "loan", sub = id.sub("loan", id.get(d, kong)) }, ngx.now(), 600)
   eq(ask(H, d, "GET", { ["x-waiting-room-pass"] = pass }), nil, "a good pass goes on")
   eq(#now.logs, 1, "no line for a request")
+end)
+
+it("T31 a Kong before 3.5, which tells a plugin nothing of its config: one line for each worker, no timer", function()
+  start({ kong = 3004002 }); eq({ now.starts, #now.logs }, { 0, 1 }); eq(now.logs[1]:find("Kong 3.5", 1, true) ~= nil, true, now.logs[1])
+  start({ kong = 3004002, process = "privileged agent" }); eq(#now.logs, 0, "only a normal worker")
 end)
 
 it("T12.2 every module gets its parts, and the same ones", function()

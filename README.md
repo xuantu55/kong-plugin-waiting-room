@@ -9,7 +9,9 @@ It limits how fast people enter, not how many requests run at once. For that, pu
 [The plugin's documentation](kong/plugins/waiting-room/README.md) describes what it does, every
 configuration field, the client contract, the metrics and the known limits.
 
-This is a release candidate. Tested with Kong OSS 3.9.1 and 3.9.5, and Redis 6.2, 7.2 and 8.
+This is a release candidate. It needs Kong 3.5 or later. Every test runs with Kong OSS 3.9.1 and 3.9.5; the
+install and the main flows also with 3.5.0, 3.6.1, 3.7.1 and 3.8.0. The tests of the Redis scripts and calls run
+with Redis 6.2, 7.2 and 8, all others with 7.2.
 
 **Do not use 1.0.0-rc.1.** It was another design. When many people in a row take a place and leave, its queue
 can stand still for minutes. It gets no more fixes, and nothing carries over from it to 2.x.
@@ -28,11 +30,12 @@ images), from a checkout of this repository:
 luarocks make kong-plugin-waiting-room-2.0.0rc3-1.rockspec
 ```
 
-This also installs `kong-redis-cluster` 1.8.0 from luarocks.org. The official Kong images have neither
+This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, and `lua-resty-jwt` 0.2.3 when Kong is
+older than 3.8, the first version that has it. The official Kong images have neither
 `curl` nor `wget`, which LuaRocks needs to download: install one of them first.
 
-To install into a tree of its own (`--tree`) and copy that into a Kong image, add `--deps-mode=all`. Without it
-the tree also gets another version of `lua-resty-openssl`, which then replaces the one of Kong.
+To build an image, see the Dockerfile in [Install](kong/plugins/waiting-room/README.md#install): it keeps the
+libraries of Kong, and LuaRocks' list of them, as they are.
 
 Then enable the plugin and give it its shared dictionary:
 
