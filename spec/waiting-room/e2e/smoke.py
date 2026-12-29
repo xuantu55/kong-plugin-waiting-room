@@ -174,7 +174,7 @@ def tls(kind):
             eq(cli(h, "acl", "setuser", "wr", "on", ">" + rig.password, "~*", "+@all"), "OK", "the user on " + h)
         node("k1", server_name="redis.test")
         node("k2")                          # no name: only the CA is checked, as the README says
-        node("k3", env=None, ssl_verify=False)
+        node("k3", env=None, ssl_verify=False, server_name="nobody.test")       # no certificate has this name
         guests = [Guest(rig, u, [n]) for u, n in zip(names(3), rig.nodes)]
 
         def reach(host):
@@ -205,7 +205,10 @@ def tls(kind):
         # The first connection of each: to Redis, to a Sentinel, to a node of the Cluster that tells the slots.
         first = {"standalone": "failed: connect failed: ", "sentinel": "failed: sentinel: s", "cluster": "try_hosts_slots(): unable to connect "}[kind]
         for n, why in (("k4", "certificate host mismatch"), ("k5", "self-signed certificate in certificate chain"), ("k6", "self-signed certificate in certificate chain")):
-            until("%s says %s%s" % (n, first, why), lambda: any(first in x and why in x for x in rig.logs(n).splitlines()))
+            def said():
+                return [x for x in rig.logs(n).splitlines() if "waiting-room: a call for queue" in x or "unable to connect" in x]
+            # On a slow machine the first call may just run out of time. The plugin then says nothing for 30 s.
+            until(lambda: "%s says %s%s, not only %s" % (n, first, why, said()[-3:]), lambda: any(first in x and why in x for x in said()), 70)
             eq(rig.metrics(n).get('recovering{queue="loan"}'), 1, "the queue on %s is not open" % n)
 
 

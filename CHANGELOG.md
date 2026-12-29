@@ -4,7 +4,7 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0-rc.4] - 2026-12-30
 
 - Works with Kong 3.5.0 to 3.8.0 as well. LuaRocks installs `lua-resty-jwt` for
   a Kong older than 3.8. A Kong older than 3.5 gets a line in the log that says
@@ -61,6 +61,7 @@ The old design. Do not use it: when many people in a row take a place and
 leave, the queue can stand still for minutes, until their places expire. It
 gets no more fixes. Its files and its changelog are at the tag.
 
+[2.0.0-rc.4]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.4
 [2.0.0-rc.3]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.3
 [2.0.0-rc.2]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.2
 [2.0.0-rc.1]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.1

@@ -37,13 +37,14 @@ def sh(*a, check=True, **k):
 
 
 def until(what, fn, timeout=30, every=0.1):
+    """what: a text, or a function that gives one when the time is over."""
     end = time.time() + timeout
     while True:
         got = fn()
         if got:
             return got
         if time.time() > end:
-            raise RuntimeError("not in %s s: %s" % (timeout, what))
+            raise RuntimeError("not in %s s: %s" % (timeout, what() if callable(what) else what))
         time.sleep(every)
 
 
