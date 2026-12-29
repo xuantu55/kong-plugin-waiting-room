@@ -58,8 +58,8 @@ local function node(o)
     w.users:unmark(q, item.sub, item.id); eq(w.users:mark(q, item.sub, item.id), true, "the mark is there, with the id of the request")
     return w.take(item)
   end })
-  local metrics = only("metrics", { count = function(_, queue, name, by, reason)
-    eq(queue, "loan", "label queue"); eq({ name, reason ~= nil }, { name, COUNTERS[name] == 2 }, "reason"); assert(COUNTERS[name], "not counted here: " .. name)
+  local metrics = only("metrics", { count = function(_, queue, name, by, reason, role)
+    eq(queue, "loan", "label queue"); eq(role, reason and "queue_endpoint", "label role"); eq({ name, reason ~= nil }, { name, COUNTERS[name] == 2 }, "reason"); assert(COUNTERS[name], "not counted here: " .. name)
     local key = name .. (reason and "{" .. reason .. "}" or ""); w.counts[key] = (w.counts[key] or 0) + (by or 1)
   end })
   local deps = { metrics = metrics, random = function() return 0.5 end, new_id = function() w.ids = w.ids + 1; return "r" .. w.ids end }
@@ -147,7 +147,7 @@ it("T10.1 no number while the node has no Redis or recovers: 503 at once, no mar
   end
 end)
 it("T10.1 another request of this user is taking a number: 503, again after exactly 1 s, its mark stays", function()
-  local w = node(); w.users:mark(w.q, SUB, "other"); refused(post(w), 503, "unavailable", 1)
+  local w = node(); w.users:mark(w.q, SUB, "other"); refused(post(w), 503, "unavailable", 1, rejected("busy")) -- no failure: its own reason in the metric
   eq(marked(w), true, "the mark of the other is still there")
 end)
 it("T10.1 the batch gives no number: its reason, and the mark is left to the batch", function()

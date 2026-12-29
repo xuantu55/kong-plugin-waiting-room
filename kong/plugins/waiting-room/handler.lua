@@ -12,7 +12,7 @@ local pass_check = require "kong.plugins.waiting-room.pass_check"
 local queue_endpoint = require "kong.plugins.waiting-room.queue_endpoint"
 
 local DICT, TOLD = "kong_waiting_room", 30
-local handler = { PRIORITY = 900, VERSION = "2.0.0-rc.2" }
+local handler = { PRIORITY = 900, VERSION = "2.0.0-rc.3" }
 
 local built = queues.build(nil)
 local P, E

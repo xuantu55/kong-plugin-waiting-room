@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Waiting room example</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 32rem; margin: 3rem auto; padding: 0 1rem; }
+  label, button { display: block; margin: .75rem 0; }
+  input { display: block; width: 100%; box-sizing: border-box; padding: .5rem; font: inherit; }
+  button { padding: .5rem 1rem; font: inherit; }
+  #place { font-size: 1.5rem; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<h1>Waiting room example</h1>
+<form id="start">
+  <label>Address of Kong <input name="base" value="http://127.0.0.1:8080" required></label>
+  <label>User <input name="user" value="alice" autocomplete="off" required></label>
+  <label>Login token <input name="token" value="alice" autocomplete="off" required></label>
+  <label>API <input name="path" value="/api/orders" required></label>
+  <button>Call the API</button>
+</form>
+<section id="wait" hidden>
+  <p id="place" role="status"></p>
+  <button id="leave">Stop waiting</button>
+</section>
+<p id="note" role="status"></p>
+<pre id="answer"></pre>
+<script type="module">
+  import { WaitingRoom } from "./client.js";
+  const $ = (id) => document.getElementById(id);
+
+  function show(event) {
+    if (event.type === "waiting") {
+      const time = event.eta_seconds === null ? "" : ` It takes about ${event.eta_seconds} s.`;
+      $("place").textContent = event.position > 0 ? `You are number ${event.position} in the line.${time}` : `Your turn comes soon.${time}`;
+    } else if (event.type === "ticket_expired") {
+      $("note").textContent = "You came back too late for your turn, so you have a new place in the line.";
+    } else if (event.type === "queue_full") {
+      $("place").textContent = "The line is full. This page asks again in a few seconds.";
+    } else if (event.type !== "admitted") {
+      $("place").textContent = "One moment, please.";       // the client asks again by itself
+    }
+  }
+
+  $("start").addEventListener("submit", async (submit) => {
+    submit.preventDefault();
+    const { base, user, token, path } = Object.fromEntries(new FormData(submit.target));
+    // An app makes this once for each login. Here each click may be another user, so the button rests while a call is under way.
+    const room = new WaitingRoom({ queueUrl: base + "/queue", user, auth: () => ({ Authorization: "Bearer " + token }), onEvent: show });
+    const stop = new AbortController(), button = submit.target.querySelector("button");
+    button.disabled = true;
+    $("leave").onclick = () => stop.abort();
+    $("place").textContent = $("note").textContent = $("answer").textContent = "";
+    $("wait").hidden = false;
+    try {
+      const response = await room.fetch(base + path, { signal: stop.signal });
+      $("answer").textContent = `HTTP ${response.status}\n${await response.text()}`;
+    } catch (error) {
+      $("answer").textContent = String(error);               // LoginRequired, GaveUp, AbortError, or no connection to the API
+    } finally {
+      $("wait").hidden = true;
+      button.disabled = false;
+    }
+  });
+</script>
+</html>

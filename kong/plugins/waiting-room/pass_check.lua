@@ -33,12 +33,15 @@ function M:handle(conf, kong)
     if not read then error(jwt, 0) elseif not cleared then error(why, 0) end
     if jwt == "" then jwt = nil end
     local reason = self:verdict(conf, kong, jwt)
-    if not reason then return end
+    if not reason then
+      pcall(self.metrics.count, self.metrics, conf.queue, "passed_total")       -- a good pass is good, counted or not
+      return
+    end
     if not conf.enforce then
       self.metrics:count(conf.queue, "would_reject_total", 1, reason)
       return          -- what count returns must never become the answer
     end
-    self.metrics:count(conf.queue, "rejected_total", 1, reason)
+    self.metrics:count(conf.queue, "rejected_total", 1, reason, "pass_check")
     return response.build({ status = "error", reason = reason }, self.random)
   end)
   if ok then return code, body, headers end

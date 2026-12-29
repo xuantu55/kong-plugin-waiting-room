@@ -166,17 +166,34 @@ it("T5.9 the script makes no random number itself", function()
   local s = source(); eq(s:find("random", 1, true), nil)
 end)
 
+local function linked(one)            -- the replica has all that its primary has
+  for _ = 1, 400 do
+    if assert(one:info("replication")):find("state=online", 1, true) and one:set("wr:pad", 1) and one:wait(1, 1000) == 1 then return end
+    ngx.sleep(0.05)
+  end
+  error("the replica does not follow")
+end
+-- run_id cannot tell this one: it is the process of before. The time since the last call that is left does.
+it("T5.8 another primary and back to the first one, with no call in between: recovery opens if that took over 1.5 s", function()
+  local text, one, two = clocked(), open("plain"), open("replica"); local key = "wr:{wr:back}"
+  assert(one:config("set", "repl-diskless-sync-delay", 0)); assert(two:config("set", "repl-diskless-sync-delay", 0)); linked(one)
+  local q = queue(one, key, text); run_in(q, 0); eq(q(7.75, { take = 100 }).tail, 100); linked(one)
+  local run = hash(one, key).run
+  local ok, err = pcall(function()
+    assert(two:replicaof("no", "one")); eq(q(8, { tail = 100, take = 50 }).tail, 150)      -- 50 numbers that only one node has seen
+    assert(one:replicaof("replica", 6379)); linked(two); assert(one:replicaof("no", "one")); assert(two:replicaof("plain", 6379)); linked(one)
+    eq({ hash(one, key).tail, hash(one, key).run }, { "100", run }, "the 50 are lost, and the process is the same")
+    local r = q(9.3, { tail = 100, take = 5 }); eq({ r.recovering, r.count }, { 1, 0 }, "a node that has not seen them")
+    r = run_in(q, 9.5, { tail = 150 }); eq(r.tail, 150, "the node that has seen them")
+  end)
+  assert(one:replicaof("no", "one")); assert(two:replicaof("plain", 6379)); linked(one)
+  if not ok then error(err, 0) end
+end)
+
 it("T5.8 two primaries give out the same numbers, and it ends when they are one again", function()
   local text, one, two = clocked(), open("plain"), open("replica"); local key = "wr:{wr:split}"
-  local function linked()
-    for _ = 1, 400 do
-      if assert(one:info("replication")):find("state=online", 1, true) and one:set("wr:pad", 1) and one:wait(1, 1000) == 1 then return end
-      ngx.sleep(0.05)
-    end
-    error("the replica does not follow")
-  end
-  assert(one:config("set", "repl-diskless-sync-delay", 0)); linked()
-  local a = queue(one, key, text); run_in(a, 0); local r = a(7.75, { take = 100 }); eq(r.tail, 100); linked()
+  assert(one:config("set", "repl-diskless-sync-delay", 0)); linked(one)
+  local a = queue(one, key, text); run_in(a, 0); local r = a(7.75, { take = 100 }); eq(r.tail, 100); linked(one)
   local ok, err = pcall(function()
     assert(two:replicaof("no", "one"))
     local b = function(now, o)            -- not queue(): it would remove the key
@@ -191,14 +208,14 @@ it("T5.8 two primaries give out the same numbers, and it ends when they are one 
     end
     eq(seen[7], 0, "the second one is out of recovery"); assert(seen[4] > 100, "the second one gave numbers")
     print("info two primaries for 15 s: " .. twice .. " numbers were given twice"); assert(twice > 0, "the case does not show what it should")
-    assert(two:replicaof("plain", 6379)); linked(); eq(assert(two:hget(key, "tail")), assert(one:hget(key, "tail")), "one again")
+    assert(two:replicaof("plain", 6379)); linked(one); eq(assert(two:hget(key, "tail")), assert(one:hget(key, "tail")), "one again")
     local most = 0; for n in pairs(given) do most = math.max(most, n) end
     local o = { serving = seen[3], tail = seen[4], take = 3 }
     r = a(23.25, o); assert(seen[4] > 222, "the node has seen more than this Redis has"); eq({ r.recovering, r.count, r.tail }, { 1, 0, seen[4] })
     for i = 1, 30 do r = a(23.25 + i / 4, o); if r.recovering == 0 then break end end
     eq({ r.recovering, r.count }, { 0, 3 }); assert(r.first > most, "a number given twice after the two were one again")
   end)
-  assert(two:replicaof("plain", 6379)); linked()
+  assert(two:replicaof("plain", 6379)); linked(one)
   if not ok then error(err, 0) end
 end)
 

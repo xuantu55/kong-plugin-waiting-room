@@ -59,8 +59,9 @@ local function ask(o)
     }) }),
     log = setmetatable({}, { __index = function() return log end, __call = function(_, ...) log(...) end }),
   })
-  count = function(queue, name, by, reason)
+  count = function(queue, name, by, reason, role)
     eq(queue, (o.conf or {}).queue or "loan", "label queue")
+    eq(role, name == "rejected_total" and "pass_check" or nil, "label role")
     local key = name .. (reason and "{" .. reason .. "}" or ""); r.counts[key] = (r.counts[key] or 0) + (by or 1)
   end
   local got = { pcall(P.handle, P, conf(o.conf), kong) }
@@ -74,7 +75,7 @@ local function ask(o)
   return { got[2], got[3], got[4] }, r
 end
 local function passes(o, counts)
-  local got, r = ask(o); eq(r.err, nil, "error"); eq(got, {}, "let through"); eq(r.counts, counts or {}, "counters"); return r
+  local got, r = ask(o); eq(r.err, nil, "error"); eq(got, {}, "let through"); eq(r.counts, counts or { passed_total = 1 }, "counters"); return r
 end
 local function refused(o, code, reason)
   local got, r = ask(o); eq(r.err, nil, "error"); eq({ got[1], (got[2] or {}).reason }, { code, reason }, "answer")
@@ -118,7 +119,7 @@ it("T11.1 every key of the list is good, wherever it stands", function()
     passes({ pass = pass({ key = A }), conf = { signing_keys = keys } }); passes({ pass = pass({ key = B }), conf = { signing_keys = keys } })
   end
 end)
-it("T11.2 a dry pass: refused with enforce, good without, and then not counted", function()
+it("T11.2 a dry pass: refused with enforce, good without", function()
   refused({ pass = pass({ dry = true }) }, 403, "pass_invalid"); passes({ pass = pass({ dry = true }), conf = DRY })
 end)
 it("T11.3 enforce off: every bad pass goes through, counted with the same reason and not as rejected", function()
@@ -126,7 +127,7 @@ it("T11.3 enforce off: every bad pass goes through, counted with the same reason
     local ok, err = pcall(passes, { pass = case[1], conf = DRY }, { ["would_reject_total{" .. case[2] .. "}"] = 1 }); assert(ok, what .. ": " .. tostring(err))
   end
 end)
-it("T11.3 enforce off: a good pass is not counted, nobody is counted as identity_missing", function()
+it("T11.3 enforce off: a good pass counts as good, nobody is counted as identity_missing", function()
   passes({ pass = pass(), conf = DRY })
   passes({ who = false, pass = pass(), conf = DRY }, { ["would_reject_total{identity_missing}"] = 1 })
   passes({ who = false, conf = DRY }, { ["would_reject_total{identity_missing}"] = 1 })
@@ -156,8 +157,11 @@ it("T11.1 two queues served by one object, in turns", function()
   end
 end)
 it("T11.3 enforce off and the metrics raise: still goes through", function()
-  local r = passes({ conf = DRY, breaks = { count = true } }); eq(r.logged, true, "logged")
-  passes({ pass = pass(), conf = DRY, breaks = { count = true, now = true } })
+  local r = passes({ conf = DRY, breaks = { count = true } }, {}); eq(r.logged, true, "logged")
+  passes({ pass = pass(), conf = DRY, breaks = { count = true, now = true } }, {})
+end)
+it("T11.3 the metrics raise: a good pass is good all the same, in both modes", function()
+  for _, enforce in ipairs({ true, false }) do passes({ pass = pass(), conf = { enforce = enforce }, breaks = { count = true } }, {}) end
 end)
 it("T11.3 enforce on and the code raises: the error goes on to Kong, nobody gets in", function()
   for _, name in ipairs({ "get_consumer", "now" }) do

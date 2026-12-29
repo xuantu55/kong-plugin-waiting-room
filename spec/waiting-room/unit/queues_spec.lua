@@ -21,7 +21,7 @@ it("T1.6 no config gives no queue", function() eq(queues.build(nil), { list = {}
 it("T1.6 the fields of a queue", function()
   local c = conf("a", { admit_rate = 0.5 }); local b = queues.build({ c }); local q = b.list[1]
   eq(q.id:match("^%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil, true, "id " .. tostring(q.id)); eq(q.redis == c.redis, true, "the very table of the config: Kong renews secrets in place")
-  eq(q, { id = q.id, name = "loan", key = "waiting-room:{wr:loan}", redis = c.redis, admit_rate = 0.5, claim_window = 120, max_queue = 100000, ticket_ttl = 14400, conflict = false })
+  eq(q, { id = q.id, name = "loan", key = "waiting-room:{wr:loan}", redis = c.redis, admit_rate = 0.5, claim_window = 120, max_queue = 100000, ticket_ttl = 14400, conflict = false, enforce = true })
   eq(b.by_plugin.a == q, true)
 end)
 it("T1.6 pass_check has no queue here", function()
@@ -30,6 +30,10 @@ it("T1.6 pass_check has no queue here", function()
 end)
 it("T1.6 two plugins with one name on one Redis share the very same queue", function()
   local b = queues.build({ conf("a"), conf("b", { enforce = false, pass_ttl = 900 }) }); eq(#b.list, 1); eq(b.by_plugin.a == b.by_plugin.b, true); eq(b.list[1].conflict, false)
+end)
+it("T1.6 people wait as soon as one plugin of the queue enforces", function()
+  local off = { enforce = false }; eq(one(off).enforce, false); eq(queues.build({ conf("a", off), conf("b", off) }).list[1].enforce, false)
+  for _, order in ipairs({ { off }, { nil, off } }) do eq(queues.build({ conf("a", order[1]), conf("b", order[2]) }).list[1].enforce, true) end
 end)
 it("T1.6 other numbers in the second plugin are a conflict, and the smallest plugin id wins in any order", function()
   for name, v in pairs({ admit_rate = 20, claim_window = 60, max_queue = 5, ticket_ttl = 700 }) do

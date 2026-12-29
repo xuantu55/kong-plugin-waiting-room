@@ -10,6 +10,7 @@ local GAUGES = {
   sync_age_seconds = "Seconds since this node sent the last command that Redis answered",
   recovering = "1 while the queue recovers from a loss of data in Redis",
   config_conflict = "1 when plugins or nodes disagree about the settings of the queue",
+  enforce = "1 when guests really wait, 0 when enforce is off",
 }
 local COUNTERS = {
   issued_total = "Numbers given out",
@@ -18,10 +19,12 @@ local COUNTERS = {
   expired_total = "Tickets refused because the turn was missed",
   would_wait_total = "Guests let in only because enforce is off",
   recovery_windows_total = "Recoveries after a loss of data in Redis",
+  passed_total = "Requests let in with a good pass",
 }
+-- Both roles refuse a request without a user, so rejected_total also says which one it was.
 local COUNTERS_WITH_REASON = {
-  rejected_total = "Requests refused",
-  would_reject_total = "Requests let through only because enforce is off",
+  rejected_total = { "Requests refused", { "queue", "reason", "role" } },
+  would_reject_total = { "Requests let through only because enforce is off", { "queue", "reason" } },
 }
 
 function M.new(get_prometheus)
@@ -36,9 +39,7 @@ function M:ready()
   local m = { dict_free_bytes = prometheus:gauge("waiting_room_dict_free_bytes", "Free bytes in the shared dict kong_waiting_room") }
   for name, help in pairs(GAUGES) do m[name] = prometheus:gauge("waiting_room_" .. name, help, { "queue" }) end
   for name, help in pairs(COUNTERS) do m[name] = prometheus:counter("waiting_room_" .. name, help, { "queue" }) end
-  for name, help in pairs(COUNTERS_WITH_REASON) do
-    m[name] = prometheus:counter("waiting_room_" .. name, help, { "queue", "reason" })
-  end
+  for name, about in pairs(COUNTERS_WITH_REASON) do m[name] = prometheus:counter("waiting_room_" .. name, about[1], about[2]) end
   self.metrics = m
   return m
 end
@@ -48,9 +49,9 @@ function M:register()
   return self:ready() ~= nil
 end
 
-function M:count(queue, name, by, reason)
+function M:count(queue, name, by, reason, role)
   local m = self:ready()
-  if m then m[name]:inc(by or 1, { queue, reason }) end
+  if m then m[name]:inc(by or 1, { queue, reason, role }) end
 end
 
 function M:push(rows, free_bytes)
@@ -60,12 +61,17 @@ function M:push(rows, free_bytes)
   for _, row in ipairs(rows) do
     local label = { row.queue }
     now[row.queue] = true
+    -- Prometheus sees a rise only from a number that was there before: without the 0 the first event of each counter is lost.
+    if not self.seen[row.queue] then
+      for name in pairs(COUNTERS) do m[name]:inc(0, label) end
+    end
     m.serving:set(row.serving, label)
     m.tail:set(row.tail, label)
     m.waiting:set(math.max(0, row.tail - math.floor(row.serving)), label)
     if row.sync_age then m.sync_age_seconds:set(row.sync_age, label) else m.sync_age_seconds:del(label) end
     m.recovering:set(row.recovering and 1 or 0, label)
     m.config_conflict:set(row.config_conflict and 1 or 0, label)
+    m.enforce:set(row.enforce and 1 or 0, label)
   end
   for queue in pairs(self.seen) do
     if not now[queue] then

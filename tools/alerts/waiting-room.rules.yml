@@ -1,0 +1,86 @@
+# Alert rules for the waiting-room plugin: for `rule_files` of Prometheus, or as `spec` of a PrometheusRule.
+# They need Kong's prometheus plugin and a scrape every 30 seconds or more often. Set the severities as your team uses them.
+groups:
+  - name: waiting-room
+    rules:
+      - alert: WaitingRoomStandsStill
+        # Also when admit_rate is 0: a queue that somebody paused, and forgot. With less than one turn in two minutes, take a longer offset.
+        # Not with enforce off: then there are numbers as well, but nobody waits.
+        expr: >-
+          max by (queue) (kong_waiting_room_waiting) > 0
+          and max by (queue) (kong_waiting_room_serving) == max by (queue) (kong_waiting_room_serving offset 2m)
+          and max by (queue) (kong_waiting_room_enforce) == 1
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: {{ $value }} people wait and nobody moves up"
+          description: "Look at WaitingRoomRedisLost first. If Redis answers: is admit_rate 0?"
+
+      - alert: WaitingRoomRedisLost
+        expr: kong_waiting_room_sync_age_seconds > 10
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: no answer from Redis on {{ $labels.instance }}"
+          description: "This node gives out no numbers: new guests get 503. A guest whose turn had come still gets in there, nobody else moves up. With enforce off everybody gets in. The log of Kong says what the calls wait for."
+
+      - alert: WaitingRoomRefusesNewGuests
+        # More than one for every ten numbers that this node gives out.
+        expr: >-
+          sum by (queue, instance) (rate(kong_waiting_room_rejected_total{reason="unavailable"}[2m]))
+          > 0.1 * (sum by (queue, instance) (rate(kong_waiting_room_issued_total[2m]))
+          or 0 * sum by (queue, instance) (rate(kong_waiting_room_rejected_total{reason="unavailable"}[2m])))
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: new guests get 503 unavailable on {{ $labels.instance }}"
+          description: "The node cannot reach Redis, or the queue recovers from a failure again and again. The log of Kong says more."
+
+      - alert: WaitingRoomFull
+        expr: sum by (queue) (rate(kong_waiting_room_rejected_total{reason="queue_full"}[2m])) > 0
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }} is full: new guests get 503 queue_full"
+          description: "max_queue people wait. Can the API take a higher admit_rate?"
+
+      - alert: WaitingRoomRefusesPasses
+        # More than 5 in 5 minutes, and more than one for every second pass given out.
+        expr: >-
+          sum by (queue) (increase(kong_waiting_room_rejected_total{reason="pass_invalid"}[5m]))
+          > 5 + 0.5 * (sum by (queue) (increase(kong_waiting_room_admitted_total[5m]))
+          or 0 * sum by (queue) (increase(kong_waiting_room_rejected_total{reason="pass_invalid"}[5m])))
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: the API refuses passes as invalid"
+          description: "Do queue_endpoint and pass_check have the same signing keys, and find the same user in a request? If they do, somebody is trying false passes."
+
+      - alert: WaitingRoomNobodyGetsIn
+        # Only what pass_check refuses counts: there is nothing of it while nobody calls the API, or while enforce is off there.
+        expr: >-
+          sum by (queue) (increase(kong_waiting_room_admitted_total[5m])) > 5
+          and sum by (queue) (increase(kong_waiting_room_rejected_total{role="pass_check"}[5m])) > 5
+          unless sum by (queue) (increase(kong_waiting_room_passed_total[5m])) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: guests get passes, and the API has let nobody in with one"
+          description: "Look at the reasons in kong_waiting_room_rejected_total with the role pass_check. pass_missing: the app does not send X-Waiting-Room-Pass, or something before Kong removes it. pass_invalid: see WaitingRoomRefusesPasses. pass_expired: is pass_ttl too short, or a clock wrong? identity_missing: does pass_check find the user of a request?"
+
+      - alert: WaitingRoomConfigConflict
+        expr: max by (queue) (kong_waiting_room_config_conflict) == 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: nodes or plugins have different settings"
+          description: "Normal while a change rolls out, and for 30 s after it. After that, compare admit_rate, claim_window, max_queue and ticket_ttl of all plugins with this queue."
+
+      - alert: WaitingRoomRecoversOften
+        # More than 3. For 3 of them increase() gives a little more than 3, and much more in the first minutes of a node.
+        expr: max by (queue) (increase(kong_waiting_room_recovery_windows_total[1h])) > 3.5
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }}: {{ $value | humanize }} recoveries in an hour"
+          description: "Each one stops the queue for about 7.5 s. Look for failovers and restarts of Redis, and for a clock that jumps."

@@ -122,7 +122,7 @@ function Y:row(q, now)
   if was == false and v.recovering then pcall(self.metrics.count, self.metrics, q.name, "recovery_windows_total") end
   self.seen[q.id] = self.seen[q.id] or now
   return { queue = q.name, serving = v.serving, tail = v.tail, sync_age = v.age or (now - self.seen[q.id]),
-           recovering = v.recovering, config_conflict = self:conflict(q, now) }
+           recovering = v.recovering, config_conflict = self:conflict(q, now), enforce = q.enforce }
 end
 
 -- The holder calls every queue. Another worker calls one that has not answered it yet: it has to look up the name of the Redis host

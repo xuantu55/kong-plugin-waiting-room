@@ -44,7 +44,7 @@ function _M.build(configs)
     local q = by_id[id]
     if not q then
       q = { id = id, name = c.queue, key = value(c.redis.key_prefix, "waiting-room") .. ":{wr:" .. c.queue .. "}",
-        redis = c.redis, conflict = false } -- the very table of the config: Kong renews secrets in place
+        redis = c.redis, conflict = false, enforce = false } -- the very table of the config: Kong renews secrets in place
       for _, f in ipairs(SHARED) do q[f] = c[f] end
       -- One name on two Redis: their metrics share a label, so both are told.
       local other = by_name[c.queue]
@@ -54,6 +54,7 @@ function _M.build(configs)
     for _, f in ipairs(SHARED) do
       if q[f] ~= c[f] then q.conflict = true end
     end
+    q.enforce = q.enforce or c.enforce == true -- one plugin that enforces is enough for people to wait
     by_plugin[c.__plugin_id] = q
   end
   return { list = list, by_plugin = by_plugin }

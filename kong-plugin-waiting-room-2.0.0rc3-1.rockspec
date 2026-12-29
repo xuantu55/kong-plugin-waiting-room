@@ -1,9 +1,9 @@
 package = "kong-plugin-waiting-room"
-version = "2.0.0rc2-1"
+version = "2.0.0rc3-1"
 
 source = {
   url = "git+https://github.com/xuantu55/kong-plugin-waiting-room.git",
-  tag = "v2.0.0-rc.2",
+  tag = "v2.0.0-rc.3",
 }
 
 description = {

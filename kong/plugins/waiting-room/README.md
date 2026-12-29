@@ -17,7 +17,7 @@ Kong plugin that lets signed-in users wait in a numbered queue before they reach
 1. Install from a checkout:
 
    ```bash
-   luarocks make kong-plugin-waiting-room-2.0.0rc2-1.rockspec
+   luarocks make kong-plugin-waiting-room-2.0.0rc3-1.rockspec
    ```
 
    This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, for which LuaRocks needs `curl` or `wget`. Use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/waiting-room/`; it holds all the Lua code of the plugin.
@@ -111,6 +111,64 @@ redis:
   password: "{vault://env/redis-password}"
 ```
 
+### Kubernetes
+
+The same queue for the Kong Ingress Controller, with the secrets in a `Secret` (tried with controller 3.5 and Kong 3.9). `jwt` is your own `KongPlugin` for the sign-in.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata: { name: waiting-room, namespace: shop }
+stringData:      # each value is JSON, so the inner quotes belong to it
+  signing-key: '"replace-with-at-least-32-random-bytes"'
+  redis-password: '"replace-with-the-password-of-redis"'
+---
+apiVersion: configuration.konghq.com/v1
+kind: KongPlugin
+metadata: { name: waiting-room-queue, namespace: shop }
+plugin: waiting-room
+config:
+  role: queue_endpoint
+  queue: loan
+  identity: { source: jwt_claim, name: sub }
+  signing_keys: [{ id: "2026-12" }]
+  admit_rate: 50
+  redis: { mode: standalone, host: redis.shop.svc.cluster.local }
+configPatches:
+  - { path: /signing_keys/0/secret, valueFrom: { secretKeyRef: { name: waiting-room, key: signing-key } } }
+  - { path: /redis/password, valueFrom: { secretKeyRef: { name: waiting-room, key: redis-password } } }
+---
+apiVersion: configuration.konghq.com/v1
+kind: KongPlugin
+metadata: { name: waiting-room-check, namespace: shop }
+plugin: waiting-room
+config:
+  role: pass_check
+  queue: loan
+  identity: { source: jwt_claim, name: sub }
+  signing_keys: [{ id: "2026-12" }]
+configPatches:
+  - { path: /signing_keys/0/secret, valueFrom: { secretKeyRef: { name: waiting-room, key: signing-key } } }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: queue
+  namespace: shop
+  annotations: { konghq.com/plugins: "jwt,waiting-room-queue" }
+spec:
+  parentRefs: [{ name: kong }]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /queue } }]
+      backendRefs: [{ name: api, port: 80 }]      # never called, but a route needs one
+```
+
+Then add `waiting-room-check` to `konghq.com/plugins` of the route of your API.
+
+- The plugin has to be in the Kong image, or in a ConfigMap that is mounted as `kong/plugins/waiting-room`: `kubectl create configmap kong-plugin-waiting-room --from-file=kong/plugins/waiting-room`. The shared dict of [Install](#install) is needed in both cases. With the Helm chart `kong/kong` these are `plugins.configMaps: [{ name: kong-plugin-waiting-room, pluginName: waiting-room }]` and `env.nginx_http_lua_shared_dict: kong_waiting_room 32m`.
+- `Secret`, `KongPlugin` and route have to be in one namespace.
+- The pods do not take a new config at the same moment. After you turn blocking on, call the API without a pass until you have seen only 403 for a while, before you count on it.
+
 ## Identity
 
 Both roles must use the same `queue` name and the same `identity` settings.
@@ -202,6 +260,8 @@ Poll: `GET` on the queue path with header `X-Waiting-Room-Ticket: <ticket>`.
 
 Call a protected API: send `X-Waiting-Room-Pass: <pass>`.
 
+Sample clients that follow all the rules below: [client.js](https://github.com/xuantu55/kong-plugin-waiting-room/blob/main/tools/fake-server/client.js) for the browser, with an [example page](https://github.com/xuantu55/kong-plugin-waiting-room/blob/main/tools/fake-server/page.html), and [client.py](https://github.com/xuantu55/kong-plugin-waiting-room/blob/main/tools/fake-server/client.py).
+
 All answers of the plugin are JSON, `Cache-Control: no-store`, with `schema_version: 1` and `source: "waiting-room"`.
 
 Waiting (200):
@@ -232,7 +292,7 @@ Error:
 | 410 | `ticket_expired` | queue | Drop ticket, `POST` again; tell the user that they must queue again |
 | 405 | `method_not_allowed` | queue | Bug: only `POST` and `GET` |
 | 503 | `queue_full` | queue | Queue is full; `POST` again after `after_seconds` |
-| 503 | `unavailable` | queue | Keep ticket if any; retry after `after_seconds` |
+| 503 | `unavailable` | queue | Keep ticket if any; retry after `after_seconds`. Also for the second of two `POST`s that one user sends at the same moment, for example from two tabs |
 | 403 | `pass_missing`, `pass_expired`, `pass_invalid` | API | Drop pass, wait `after_seconds`, then `POST` for a new number |
 
 App rules:
@@ -248,6 +308,7 @@ App rules:
 9. `Retry-After` is `after_seconds` rounded up for clients that ignore the body.
 10. For a web app on another origin, configure CORS to allow `X-Waiting-Room-Ticket` and `X-Waiting-Room-Pass`, and expose `Retry-After` via `Access-Control-Expose-Headers`.
 11. Tickets and passes bind to the user. On logout or account switch, delete both.
+12. In a browser, let all tabs share the ticket and the pass. Tabs that ask at the same moment can get a ticket each: keep them all, ask with one of them, and drop only the one that an answer has ended. Start each wait when an answer comes, not from another timer. Chrome runs timers that were started by timers only once a minute in a tab that is hidden for 5 minutes, and a turn is late after 10 s.
 
 ## Redis
 
@@ -268,15 +329,19 @@ They need Kong's `prometheus` plugin. No user id is in a metric or a log line. E
 | `kong_waiting_room_sync_age_seconds` | gauge | `queue` | Seconds since the last Redis command on this node got a reply |
 | `kong_waiting_room_recovering` | gauge | `queue` | `1` while Redis data is recovering |
 | `kong_waiting_room_config_conflict` | gauge | `queue` | `1` when nodes or plugin instances disagree on queue settings |
+| `kong_waiting_room_enforce` | gauge | `queue` | `1` when guests really wait, `0` when `enforce` is off in every `queue_endpoint` of the queue |
 | `kong_waiting_room_issued_total` | counter | `queue` | Numbers given out |
 | `kong_waiting_room_admitted_total` | counter | `queue` | Passes given out (not people: a guest who asks again while the turn is open counts twice) |
+| `kong_waiting_room_passed_total` | counter | `queue` | Requests that `pass_check` let in with a good pass |
 | `kong_waiting_room_late_total` | counter | `queue` | Late appointments issued |
 | `kong_waiting_room_expired_total` | counter | `queue` | Tickets refused because the turn was missed |
 | `kong_waiting_room_would_wait_total` | counter | `queue` | Guests admitted only because `enforce` is off |
 | `kong_waiting_room_recovery_windows_total` | counter | `queue` | Redis recovery windows opened |
-| `kong_waiting_room_rejected_total` | counter | `queue`, `reason` | Requests refused |
+| `kong_waiting_room_rejected_total` | counter | `queue`, `reason`, `role` | Requests refused, by the `reason` of the answer and by the `role` that refused: `queue_endpoint` or `pass_check`. Only the second of two `POST`s that one user sends at the same moment has its own, `busy`: that is no failure |
 | `kong_waiting_room_would_reject_total` | counter | `queue`, `reason` | Requests allowed only because `enforce` is off |
 | `kong_waiting_room_dict_free_bytes` | gauge | (none) | Free bytes in `kong_waiting_room` |
+
+[`tools/alerts/waiting-room.rules.yml`](https://github.com/xuantu55/kong-plugin-waiting-room/blob/main/tools/alerts/waiting-room.rules.yml) has alert rules for Prometheus: a queue that stands still or is full, a node without Redis, new guests or passes that are refused, an API that lets nobody in, settings that differ, and recoveries that come too often. There is none for the free bytes: they also fall when old tickets wait to be cleaned up.
 
 ## When something fails
 
@@ -310,11 +375,11 @@ The percentages come from a simulation of the queue, at 50 guests per second.
 - Order: numbers taken within the same 0.1 s may swap places.
 - One user, more than one number: a node knows only the numbers it gave out. A user who sends `POST` to several nodes can hold one number on each. It also happens when the shared dict is full, or when a user does not ask the node that gave the number for `ticket_ttl`. Each number costs a turn.
 - One number, more than one pass: a user can ask again while the turn is open, and can use later appointments of the same ticket, usually three at most. Only that user can use them, but they may stay longer than `pass_ttl`.
-- Two people, the same number: possible when the node that just gave out numbers dies together with the Redis primary, when two primaries take writes, or when Redis fails over from A to B and back to A and no call reached B. Both people get in on the same turn. Neither can use the ticket of the other.
+- Two people, the same number: possible when the node that just gave out numbers dies together with the Redis primary, when two primaries take writes, or when Redis fails over from A to B and back to A within 1.5 s (7.5 s if the queue was still recovering from an earlier failure) and no call reached B. Sentinel and Cluster need much longer for two failovers with their default settings: they first wait 30 s and 15 s for a server that does not answer. Both people get in on the same turn. Neither can use the ticket of the other.
 - Clock: a clock of Redis that jumps forward during a recovery shortens it, by up to 0.5 s each time. Several jumps in one recovery can lead to the same number twice.
 - Late guests: their appointments are spread by chance. If people come back when they like, up to about 325% of `admit_rate` may enter in one window of 10 s; if they agree on a moment, about 700%. This is not a hard ceiling. Put `backend-guard` behind the queue if the backend needs one.
 - Slow calls: at least one node must call Redis at intervals of less than 5 s, or the queue nearly stands still. Above 1.5 s it is already very slow.
-- Names of Redis hosts: Kong asks the DNS for an SRV record first, then for an address. That time counts in the 1.5 s of a call. Kong asks for the address only after the DNS has said that there is no SRV record. When that takes long, the first connection of each worker comes late; when that answer never comes, no new connection to Redis comes up, and the node acts as if Redis was gone. The log then says `no reply within 1.5 s, while connecting to ...`, or `while finding the nodes of the cluster ...`. Use an IP address, or `KONG_DNS_ORDER=LAST,A,CNAME` when nothing in your Kong needs SRV records.
+- Names of Redis hosts: Kong asks the DNS for an SRV record first, then for an address. That time counts in the 1.5 s of a call. Kong asks for the address only after the DNS has said that there is no SRV record. When that takes long, the first connection of each worker comes late; when that answer never comes, no new connection to Redis comes up, and the node acts as if Redis was gone. The log then says `no reply within 1.5 s, while connecting to ...`, `while finding the nodes of the cluster ...` or `while waiting for the cluster (or connecting to one of its nodes)`. Use an IP address, or `KONG_DNS_ORDER=LAST,A,CNAME` when nothing in your Kong needs SRV records.
 - After a short pause of Redis or of the nodes, those whose turn came meanwhile get in at once, up to 1.5 s worth of guests. A window of 10 s can then be up to about 15% over `admit_rate`; with Redis silent for 1.2 s, tests saw 110%.
 - A Kong node that reloads or stops keeps its old workers for up to 5 s, so that the queue does not pause meanwhile. Guests who `POST` to it at the last moment can get 503 `unavailable`; they ask again after `after_seconds`.
 - A worker stopped with `SIGSTOP` in the middle of a dict operation blocks the other workers of the node until it goes on or is killed.

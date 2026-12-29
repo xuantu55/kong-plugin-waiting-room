@@ -39,6 +39,34 @@ print(table.concat(out, "\\n"))
 """
 
 
+# What the ingress controller does with the Kubernetes example: it puts the secrets into the configs. Gives the config for Kong as JSON.
+CONTROLLER = """
+local json, secrets, plugins, routes = require("cjson"), {}, {}, {}
+for _, o in ipairs(require("lyaml").load(io.open("/c/k8s.yml"):read("*a"), { all = true })) do
+  local at = o.metadata.namespace .. "/"
+  if o.kind == "Secret" then secrets[at .. o.metadata.name] = o.stringData
+  elseif o.kind == "KongPlugin" then
+    for _, patch in ipairs(o.configPatches) do
+      local ref, to, last = patch.valueFrom.secretKeyRef, o.config, nil
+      for key in patch.path:gmatch("[^/]+") do
+        if last then to = assert(to[last], patch.path) end
+        last = key:match("^%d+$") and key + 1 or key
+      end
+      to[last] = json.decode((assert(assert(secrets[at .. ref.name], ref.name)[ref.key], ref.key)))
+    end
+    plugins[at .. o.metadata.name] = { name = o.plugin, config = o.config }
+  else
+    for name in o.metadata.annotations["konghq.com/plugins"]:gmatch("[^,]+") do routes[#routes + 1] = at .. name end
+  end
+end
+local services, used = {}, 0
+for name, plugin in pairs(plugins) do services[#services + 1] = { name = name:gsub("/", "-"), url = "http://127.0.0.1:1", plugins = { plugin } } end
+for _, name in ipairs(routes) do used = used + (plugins[name] and 1 or 0) end
+assert(#services == 2 and used == 1, "want two plugins, and a route that names one of them")
+print(json.encode({ _format_version = "3.0", services = services }))
+"""
+
+
 def kong(folder, *cmd, options=()):
     return subprocess.run(["docker", "run", *(options or ["--rm"]), "-v", f"{ROOT}:/w:ro", "-v", f"{folder}:/c:ro", "-e", "KONG_DATABASE=off",
         "-e", "KONG_PLUGINS=bundled,waiting-room", "-e", "KONG_LUA_PACKAGE_PATH=/w/?.lua;/w/spec/waiting-room/vendor/?.lua;;",
@@ -65,9 +93,9 @@ with tempfile.TemporaryDirectory(dir=CACHE) as d:
 
     # Metrics, with the prefix that prometheus shows.
     lua = (P / "metrics.lua").read_text()
-    names = re.findall(r'^  (\w+) = "', lua, re.M) + re.findall(r'"waiting_room_(\w+)"', lua)
-    if len(names) != 15:
-        bad.append(f"the test found {len(names)} metrics, want 15")
+    names = re.findall(r'^  (\w+) = (?:{ )?"', lua, re.M) + re.findall(r'"waiting_room_(\w+)"', lua)
+    if len(names) != 17:
+        bad.append(f"the test found {len(names)} metrics, want 17")
     bad += [f"metric `kong_waiting_room_{n}` has no row in a table" for n in names if f"kong_waiting_room_{n}" not in rows]
 
     # Every reason that the plugin can answer with.
@@ -90,8 +118,19 @@ with tempfile.TemporaryDirectory(dir=CACHE) as d:
     # The examples.
     yaml = re.findall(r"```yaml\n(.*?)```", text, re.S)
     blocks, snippets = [b for b in yaml if "_format_version" in b], [b for b in yaml if b.startswith("redis:")]
-    if len(blocks) + len(snippets) != len(yaml):
-        bad.append("a yaml block is neither a whole config nor a `redis:` part, so nobody checks it")
+    cluster = [b for b in yaml if "kind: KongPlugin" in b]
+    if len(blocks) + len(snippets) + len(cluster) != len(yaml) or not cluster:
+        bad.append("a yaml block is neither a whole config, a `redis:` part nor for Kubernetes, so nobody checks it")
+    (d / "controller.lua").write_text(CONTROLLER)
+    for b in cluster:
+        (d / "k8s.yml").write_text(b)
+        r = kong(d, "resty", "/c/controller.lua")
+        (d / "k8s.json").write_text(r.stdout)
+        if r.returncode == 0:
+            r = kong(d, "kong", "config", "parse", "/c/k8s.json")
+        if r.returncode or "parse successful" not in r.stdout + r.stderr:
+            said = [l for l in (r.stdout + r.stderr).splitlines() if l.strip() and not l.startswith("\t") and "[warn]" not in l]
+            bad.append("the example for Kubernetes: " + "\n".join(said)[-500:])
     modes = {m for b in yaml for m in re.findall(r"mode: (\w+)", b)}
     bad += [f"no yaml example for redis mode {m}" for m in ("standalone", "sentinel", "cluster") if m not in modes]
     whole = [b for b in blocks if "role: queue_endpoint" in b and "role: pass_check" in b]
@@ -140,5 +179,5 @@ plugins:
             subprocess.run(["docker", "rm", "-f", box], capture_output=True)
 
 bad += [f"{f.relative_to(ROOT)} is outside the plugin directory" for f in sorted((ROOT / "kong").rglob("*.lua")) if P not in f.parents]
-print("\n".join(bad) or f"ok: {len(blocks)} examples, {len(snippets)} redis parts, {len(fields)} fields, {len(names)} metrics, {len(reasons)} reasons")
+print("\n".join(bad) or f"ok: {len(blocks)} examples, {len(snippets)} redis parts, {len(cluster)} for Kubernetes, {len(fields)} fields, {len(names)} metrics, {len(reasons)} reasons")
 sys.exit(bool(bad))

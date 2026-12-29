@@ -2,9 +2,9 @@
 local T = require "t"
 local metrics = require "kong.plugins.waiting-room.metrics"
 local it, eq = T.it, T.eq
-local GAUGES = { "serving", "tail", "waiting", "sync_age_seconds", "recovering", "config_conflict" }
-local COUNTERS = { "issued_total", "admitted_total", "late_total", "expired_total", "would_wait_total", "recovery_windows_total" }
-local WITH_REASON = { "rejected_total", "would_reject_total" }
+local GAUGES = { "serving", "tail", "waiting", "sync_age_seconds", "recovering", "config_conflict", "enforce" }
+local COUNTERS = { "issued_total", "admitted_total", "late_total", "expired_total", "would_wait_total", "recovery_windows_total", "passed_total" }
+local WITH_REASON = { rejected_total = "queue,reason,role", would_reject_total = "queue,reason" }
 
 local function fake()
   local p = { reg = {}, val = {} }
@@ -21,7 +21,7 @@ local function fake()
 end
 local function new() local p = fake(); return metrics.new(function() return p end), p end
 local function row(o)
-  local r = { queue = "q", serving = 1000.75, tail = 5000, sync_age = 0.2, recovering = false, config_conflict = false }
+  local r = { queue = "q", serving = 1000.75, tail = 5000, sync_age = 0.2, recovering = false, config_conflict = false, enforce = true }
   for k, v in pairs(o or {}) do if v == "none" then r[k] = nil else r[k] = v end end
   return r
 end
@@ -32,13 +32,13 @@ it("T8.1 exactly these metrics, with their labels", function()
   local want = { waiting_room_dict_free_bytes = "gauge:" }
   for _, n in ipairs(GAUGES) do want["waiting_room_" .. n] = "gauge:queue" end
   for _, n in ipairs(COUNTERS) do want["waiting_room_" .. n] = "counter:queue" end
-  for _, n in ipairs(WITH_REASON) do want["waiting_room_" .. n] = "counter:queue,reason" end
+  for n, labels in pairs(WITH_REASON) do want["waiting_room_" .. n] = "counter:" .. labels end
   eq(p.reg, want); eq(m:register(), true, "a second call registers nothing twice")
 end)
 it("T8.1 the gauges of a queue", function()
-  local m, p = new(); m:push({ row(), row({ queue = "r", recovering = true, config_conflict = true, serving = 0, tail = 0 }) }, 12345)
-  eq(gauges(p, "q"), { serving = 1000.75, tail = 5000, waiting = 4000, sync_age_seconds = 0.2, recovering = 0, config_conflict = 0 })
-  eq(gauges(p, "r"), { serving = 0, tail = 0, waiting = 0, sync_age_seconds = 0.2, recovering = 1, config_conflict = 1 })
+  local m, p = new(); m:push({ row(), row({ queue = "r", recovering = true, config_conflict = true, enforce = false, serving = 0, tail = 0 }) }, 12345)
+  eq(gauges(p, "q"), { serving = 1000.75, tail = 5000, waiting = 4000, sync_age_seconds = 0.2, recovering = 0, config_conflict = 0, enforce = 1 })
+  eq(gauges(p, "r"), { serving = 0, tail = 0, waiting = 0, sync_age_seconds = 0.2, recovering = 1, config_conflict = 1, enforce = 0 })
   eq(p.val["waiting_room_dict_free_bytes/"], 12345)
 end)
 it("T8.1 waiting is never negative: serving may run ahead of tail", function()
@@ -54,12 +54,19 @@ it("T8.1 a queue that left the config loses its gauges, the others stay", functi
   eq(gauges(p, "q"), {}); eq(gauges(p, "r").tail, 5000); m:push({}, 1); eq(gauges(p, "r"), {})
   m:push({ row() }, 1); eq(gauges(p, "q").tail, 5000, "it may come back")
 end)
-it("T8.1 the counters: by 1 or by a number, with a reason where there is one", function()
+it("T8.1 the counters: by 1 or by a number, with a reason and a role where there is one", function()
   local m, p = new(); m:count("q", "issued_total", 7); m:count("q", "issued_total"); eq(p.val["waiting_room_issued_total/q"], 8)
-  m:count("q", "rejected_total", 1, "queue_full"); m:count("q", "rejected_total", nil, "queue_full"); m:count("q", "rejected_total", 1, "unavailable")
-  eq(p.val["waiting_room_rejected_total/q,queue_full"], 2); eq(p.val["waiting_room_rejected_total/q,unavailable"], 1)
+  m:count("q", "rejected_total", 1, "identity_missing", "pass_check"); m:count("q", "rejected_total", nil, "identity_missing", "pass_check")
+  m:count("q", "rejected_total", 1, "identity_missing", "queue_endpoint")
+  eq(p.val["waiting_room_rejected_total/q,identity_missing,pass_check"], 2); eq(p.val["waiting_room_rejected_total/q,identity_missing,queue_endpoint"], 1)
   m:count("q", "would_reject_total", 1, "pass_missing"); eq(p.val["waiting_room_would_reject_total/q,pass_missing"], 1)
   for _, n in ipairs(COUNTERS) do m:count("z", n); eq(p.val["waiting_room_" .. n .. "/z"], 1, n) end
+end)
+it("T8.1 the counters of a queue start at 0, so that the first event is a rise", function()
+  local m, p = new(); m:count("q", "issued_total", 7); m:push({ row(), row({ queue = "r" }) }, 1); m:push({ row(), row({ queue = "r" }) }, 1)
+  for _, n in ipairs(COUNTERS) do
+    eq(p.val["waiting_room_" .. n .. "/q"], n == "issued_total" and 7 or 0, n); eq(p.val["waiting_room_" .. n .. "/r"], 0, n)
+  end
 end)
 it("T8.1 a counter that does not exist is an error, not a lost count", function()
   local m = new(); eq(pcall(m.count, m, "q", "issued"), false)

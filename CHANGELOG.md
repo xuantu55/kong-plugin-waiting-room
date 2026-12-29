@@ -4,8 +4,19 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0-rc.3] - 2026-12-30
 
+- `tools/fake-server/client.js`: a sample client for the browser, with an
+  example page.
+- The README of the plugin has an example for Kubernetes.
+- `tools/alerts/waiting-room.rules.yml`: alert rules for Prometheus.
+- New metrics: `kong_waiting_room_passed_total`, requests let in with a good
+  pass, and `kong_waiting_room_enforce`, `0` when `enforce` is off. The
+  counters without a `reason` are there with 0 before their first event.
+- In `kong_waiting_room_rejected_total` a second `POST` of the same user at the
+  same moment now has the reason `busy`. Its answer is still `unavailable`.
+- `kong_waiting_room_rejected_total` has a new label `role`: `queue_endpoint` or
+  `pass_check`, the one that refused.
 - The log says what a call to Redis was waiting for when its time ran out. When
   the DNS does not answer, it now names the connection, not only a timeout.
 
@@ -33,6 +44,7 @@ The old design. Do not use it: when many people in a row take a place and
 leave, the queue can stand still for minutes, until their places expire. It
 gets no more fixes. Its files and its changelog are at the tag.
 
+[2.0.0-rc.3]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.3
 [2.0.0-rc.2]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.2
 [2.0.0-rc.1]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.1
 [1.0.0-rc.1]: https://github.com/xuantu55/kong-plugin-waiting-room/tree/v1.0.0-rc.1

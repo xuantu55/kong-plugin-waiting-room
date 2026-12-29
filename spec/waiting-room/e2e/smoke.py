@@ -256,7 +256,7 @@ def chain(kind, auth):
         busy = sum(x[3] == "backend-guard" for g in guests for x in g.sent) + len(nodes)
         settles(lambda: (guard_sum(rig, "rejected_total"), guard_sum(rig, "inflight")), (busy, 0), "what the guard counted")
         for reason in ("pass_missing", "pass_invalid"):
-            settles(lambda: [rig.metrics(n).get('rejected_total{queue="loan",reason="%s"}' % reason) for n in nodes], [1, 1], reason)
+            settles(lambda: [rig.metrics(n).get('rejected_total{queue="loan",reason="%s",role="pass_check"}' % reason) for n in nodes], [1, 1], reason)
         seen = [rig.metrics(n) for n in nodes]
         # Neither keeps the other from Redis.
         eq((guard_sum(rig, "never_synced"), guard_sum(rig, "nodes")), (0, 4), "the guard knows both nodes, on both nodes")

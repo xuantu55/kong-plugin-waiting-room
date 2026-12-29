@@ -181,8 +181,8 @@ it("T9.6 every worker asks for the metrics until they are there, and then stops"
   local s = rig(); s.ready = false; locks:set(KEY, 99); beat(s); beat(s); eq(s.registered, 2, "no holder, asks too"); s.ready = true; beat(s); beat(s); eq(s.registered, 3)
 end)
 it("T9.6 what the metrics are told", function()
-  local r = rig(); r.views.a = { serving = 5, tail = 9, recovering = true, age = 0.4 }; beat(r); local p = r.pushes[1]
-  eq(p.rows, { { queue = "a", serving = 5, tail = 9, sync_age = 0.4, recovering = true, config_conflict = false } }); near(p.free, dict:free_space(), 65536)
+  local r = rig(); r.list = { queue("a", { enforce = true }) }; r.views.a = { serving = 5, tail = 9, recovering = true, age = 0.4 }; beat(r); local p = r.pushes[1]
+  eq(p.rows, { { queue = "a", serving = 5, tail = 9, sync_age = 0.4, recovering = true, config_conflict = false, enforce = true } }); near(p.free, dict:free_space(), 65536)
 end)
 it("T9.6 no reply yet: the age counts from when the queue was first seen", function()
   local r = rig(); local none = { serving = 0, tail = 0, recovering = true }; r.views.a = none; beat(r); eq(r.row("a").sync_age, 0); r.now = 1007.5; beat(r); eq(r.row("a").sync_age, 7.5)

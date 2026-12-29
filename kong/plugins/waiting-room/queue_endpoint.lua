@@ -50,7 +50,11 @@ function M:post(conf, q, sub, now)
   if r and r.status ~= "expired" then return self:answer(conf, q, sub, now, r, held, nil, true) end
   if not view.can_take then return fail("unavailable") end
   local id = self.new_id()
-  if not users:mark(q, sub, id) then return fail("unavailable", 1) end
+  if not users:mark(q, sub, id) then
+    local r = fail("unavailable", 1)
+    r.counted = "busy"          -- the guest asked twice at once: not to be taken for a failure in the metrics
+    return r
+  end
   -- The request before may have stored its ticket just now.
   held = users:find(q, sub)
   view, now = self.state:get(q), self.now()
@@ -99,13 +103,13 @@ function M:handle(conf, q, kong)
     r = self:pass(conf, sub, now, now)
     r.would_wait = r.status == "admitted"
   end
-  local function count(name, reason) self.metrics:count(conf.queue, name, 1, reason) end
+  local function count(name, reason, role) self.metrics:count(conf.queue, name, 1, reason, role) end
   if r.status == "admitted" then
     count("admitted_total")
     if r.would_wait then count("would_wait_total") end
   elseif conf.enforce then
     if r.status == "error" then
-      count("rejected_total", r.reason)
+      count("rejected_total", r.counted or r.reason, "queue_endpoint")
       if r.reason == "ticket_expired" then count("expired_total") end
     elseif r.late then
       count("late_total")

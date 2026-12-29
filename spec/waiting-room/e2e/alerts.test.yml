@@ -1,0 +1,127 @@
+# For `promtool test rules`, run by alerts.py: the alert rules with their real times and a scrape every 30 seconds.
+rule_files: [waiting-room.rules.yml]
+evaluation_interval: 30s
+tests:
+  - name: quiet - people wait, a rollout, three failovers, and short trouble
+    interval: 30s
+    input_series:
+      - { series: 'kong_waiting_room_enforce{queue="loan",instance="a"}', values: "1x122" }
+      - { series: 'kong_waiting_room_serving{queue="loan",instance="a"}', values: "0+100x40 4000x1 4100+100x80" }
+      - { series: 'kong_waiting_room_serving{queue="loan",instance="b"}', values: "0+100x40 4000x1 4100+100x80" }
+      - { series: 'kong_waiting_room_waiting{queue="loan",instance="a"}', values: "500x122" }
+      - { series: 'kong_waiting_room_enforce{queue="empty",instance="a"}', values: "1x122" }
+      - { series: 'kong_waiting_room_serving{queue="empty",instance="a"}', values: "7x122" }
+      - { series: 'kong_waiting_room_waiting{queue="empty",instance="a"}', values: "0x122" }
+      # Nobody calls the API at all, in a trial and with everything on; many ask the queue without a login, a few the API without a pass.
+      - { series: 'kong_waiting_room_enforce{queue="idle-dry",instance="a"}', values: "0x122" }
+      - { series: 'kong_waiting_room_admitted_total{queue="idle-dry",instance="a"}', values: "0+100x122" }
+      - { series: 'kong_waiting_room_passed_total{queue="idle-dry",instance="a"}', values: "0x122" }
+      - { series: 'kong_waiting_room_enforce{queue="idle",instance="a"}', values: "1x122" }
+      - { series: 'kong_waiting_room_admitted_total{queue="idle",instance="a"}', values: "0+100x122" }
+      - { series: 'kong_waiting_room_passed_total{queue="idle",instance="a"}', values: "0x122" }
+      - { series: 'kong_waiting_room_rejected_total{queue="idle",instance="a",reason="identity_missing",role="queue_endpoint"}', values: "0+10x122" }
+      - { series: 'kong_waiting_room_rejected_total{queue="idle",instance="a",reason="pass_missing",role="pass_check"}', values: "0+0.4x122" }
+      # A quiet API: two passes in five minutes, both not used, and many requests without one.
+      - { series: 'kong_waiting_room_admitted_total{queue="small",instance="a"}', values: "0+0.2x122" }
+      - { series: 'kong_waiting_room_passed_total{queue="small",instance="a"}', values: "0x122" }
+      - { series: 'kong_waiting_room_rejected_total{queue="small",instance="a",reason="pass_missing",role="pass_check"}', values: "0+10x122" }
+      # Paused, with enforce off: everybody gets in, and the app does not use its passes yet.
+      - { series: 'kong_waiting_room_would_reject_total{queue="dry",instance="a",reason="pass_missing"}', values: "0+100x122" }
+      - { series: 'kong_waiting_room_admitted_total{queue="dry",instance="a"}', values: "0+100x122" }
+      - { series: 'kong_waiting_room_enforce{queue="dry",instance="a"}', values: "0x122" }
+      - { series: 'kong_waiting_room_serving{queue="dry",instance="a"}', values: "7x122" }
+      - { series: 'kong_waiting_room_waiting{queue="dry",instance="a"}', values: "500x122" }
+      - { series: 'kong_waiting_room_sync_age_seconds{queue="loan",instance="a"}', values: "0.2x40 30 0.2x80" }
+      - { series: 'kong_waiting_room_config_conflict{queue="loan",instance="a"}', values: "0x40 1x15 0x65" }
+      - { series: 'kong_waiting_room_recovery_windows_total{queue="loan",instance="a"}', values: "1x20 2x20 3x20 4x60" }
+      - { series: 'kong_waiting_room_issued_total{queue="loan",instance="a"}', values: "0+100x40 4000x3 4100+100x78" }
+      - { series: 'kong_waiting_room_admitted_total{queue="loan",instance="a"}', values: "0+100x122" }
+      - { series: 'kong_waiting_room_passed_total{queue="loan",instance="a"}', values: "0+900x122" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="pass_invalid",role="pass_check"}', values: "0+10x122" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="pass_expired",role="pass_check"}', values: "0+90x122" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="pass_missing",role="pass_check"}', values: "0+100x122" }
+      # Users who ask three times at once, always; one failure in twenty; and two minutes without Redis.
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="busy",role="queue_endpoint"}', values: "0+200x122" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="unavailable",role="queue_endpoint"}', values: "0+5x40 200+200x3 805+5x78" }
+      # At night, every two minutes: a false pass, and a guest who leaves with a good one.
+      - { series: 'kong_waiting_room_enforce{queue="night",instance="a"}', values: "1x122" }
+      - { series: 'kong_waiting_room_rejected_total{queue="night",instance="a",reason="pass_invalid",role="pass_check"}', values: "0+0.25x122" }
+      - { series: 'kong_waiting_room_admitted_total{queue="night",instance="a"}', values: "0+0.25x122" }
+      - { series: 'kong_waiting_room_passed_total{queue="night",instance="a"}', values: "0x122" }
+    promql_expr_test:
+      - { expr: 'count_over_time(ALERTS{alertstate="firing"}[1h])', eval_time: 1h, exp_samples: [] }
+
+  - name: quiet - queue_endpoint enforces before pass_check does, and an app that does not use its passes yet
+    interval: 30s
+    input_series:
+      - { series: 'kong_waiting_room_enforce{queue="loan",instance="a"}', values: "1x60" }
+      - { series: 'kong_waiting_room_admitted_total{queue="loan",instance="a"}', values: "0+100x60" }
+      - { series: 'kong_waiting_room_passed_total{queue="loan",instance="a"}', values: "0x60" }
+      - { series: 'kong_waiting_room_would_reject_total{queue="loan",instance="a",reason="pass_missing"}', values: "0+100x60" }
+      # Requests without a login to queue_endpoint.
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="identity_missing",role="queue_endpoint"}', values: "0+10x60" }
+    promql_expr_test:
+      - { expr: 'count_over_time(ALERTS{alertstate="firing"}[30m])', eval_time: 30m, exp_samples: [] }
+
+  - name: quiet - three recoveries right after the start of a node
+    interval: 25s
+    input_series:
+      - { series: 'kong_waiting_room_recovery_windows_total{queue="loan",instance="a"}', values: "0 1 3x60" }
+    promql_expr_test:
+      - { expr: 'count_over_time(ALERTS{alertstate="firing"}[25m])', eval_time: 25m, exp_samples: [] }
+
+  - name: trouble from minute 10 on
+    interval: 30s
+    input_series:
+      - { series: 'kong_waiting_room_enforce{queue="loan",instance="a"}', values: "1x80" }
+      - { series: 'kong_waiting_room_serving{queue="loan",instance="a"}', values: "0+100x20 2000x60" }
+      - { series: 'kong_waiting_room_waiting{queue="loan",instance="a"}', values: "500x80" }
+      - { series: 'kong_waiting_room_sync_age_seconds{queue="loan",instance="a"}', values: "0.2x20 30+30x60" }
+      - { series: 'kong_waiting_room_sync_age_seconds{queue="loan",instance="b"}', values: "0.2x80" }
+      - { series: 'kong_waiting_room_config_conflict{queue="loan",instance="a"}', values: "0x20 1x60" }
+      - { series: 'kong_waiting_room_recovery_windows_total{queue="loan",instance="a"}', values: "0x20 1+1x60" }
+      - { series: 'kong_waiting_room_admitted_total{queue="loan",instance="a"}', values: "0+100x80" }
+      - { series: 'kong_waiting_room_passed_total{queue="loan",instance="a"}', values: "0+300x80" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="pass_invalid",role="pass_check"}', values: "0x20 100+100x60" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="queue_full",role="queue_endpoint"}', values: "0x20 5+5x60" }
+      # One node gives no numbers, the other one does; a third one never had the metric; a fourth one gives too few.
+      - { series: 'kong_waiting_room_issued_total{queue="loan",instance="a"}', values: "0+100x20 2000x60" }
+      - { series: 'kong_waiting_room_issued_total{queue="loan",instance="b"}', values: "0+100x80" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="a",reason="unavailable",role="queue_endpoint"}', values: "0x20 5+5x60" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="b",reason="unavailable",role="queue_endpoint"}', values: "0x20 5+5x60" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="c",reason="unavailable",role="queue_endpoint"}', values: "0x20 5+5x60" }
+      - { series: 'kong_waiting_room_issued_total{queue="loan",instance="d"}', values: "0+10x80" }
+      - { series: 'kong_waiting_room_rejected_total{queue="loan",instance="d",reason="unavailable",role="queue_endpoint"}', values: "0x20 30+30x60" }
+      # Passes of before are refused, and no new one was given out since the restart.
+      - { series: 'kong_waiting_room_rejected_total{queue="restarted",instance="a",reason="pass_invalid",role="pass_check"}', values: "0x20 10+10x60" }
+      # Something takes the header away.
+      - { series: 'kong_waiting_room_admitted_total{queue="stripped",instance="a"}', values: "0+10x80" }
+      - { series: 'kong_waiting_room_passed_total{queue="stripped",instance="a"}', values: "0+30x20 600x60" }
+      - { series: 'kong_waiting_room_rejected_total{queue="stripped",instance="a",reason="pass_missing",role="pass_check"}', values: "0+10x80" }
+      # pass_check does not find the user any more.
+      - { series: 'kong_waiting_room_admitted_total{queue="nameless",instance="a"}', values: "0+10x80" }
+      - { series: 'kong_waiting_room_passed_total{queue="nameless",instance="a"}', values: "0+30x20 600x60" }
+      - { series: 'kong_waiting_room_rejected_total{queue="nameless",instance="a",reason="identity_missing",role="pass_check"}', values: "0x20 10+10x60" }
+      # Of two APIs of a queue one is still in its trial, and the other one lets nobody in.
+      - { series: 'kong_waiting_room_admitted_total{queue="half",instance="a"}', values: "0+10x80" }
+      - { series: 'kong_waiting_room_passed_total{queue="half",instance="a"}', values: "0x80" }
+      - { series: 'kong_waiting_room_would_reject_total{queue="half",instance="a",reason="pass_missing"}', values: "0+10x80" }
+      - { series: 'kong_waiting_room_rejected_total{queue="half",instance="a",reason="pass_missing",role="pass_check"}', values: "0x20 10+10x60" }
+    promql_expr_test:
+      # The first bad scrape is that of 10:30. How many seconds later each one comes, to stay until the end at 40:00.
+      - expr: '1800 - 30 * count_over_time(ALERTS{alertstate="firing"}[30m])'
+        eval_time: 40m
+        exp_samples:
+          - { labels: '{alertname="WaitingRoomRedisLost",alertstate="firing",queue="loan",instance="a",severity="critical"}', value: 60 }
+          - { labels: '{alertname="WaitingRoomRecoversOften",alertstate="firing",queue="loan",severity="warning"}', value: 390 }
+          - { labels: '{alertname="WaitingRoomStandsStill",alertstate="firing",queue="loan",severity="critical"}', value: 150 }
+          - { labels: '{alertname="WaitingRoomFull",alertstate="firing",queue="loan",severity="warning"}', value: 180 }
+          - { labels: '{alertname="WaitingRoomRefusesNewGuests",alertstate="firing",queue="loan",instance="c",severity="warning"}', value: 180 }
+          - { labels: '{alertname="WaitingRoomRefusesNewGuests",alertstate="firing",queue="loan",instance="a",severity="warning"}', value: 240 }
+          - { labels: '{alertname="WaitingRoomRefusesNewGuests",alertstate="firing",queue="loan",instance="d",severity="warning"}', value: 180 }
+          - { labels: '{alertname="WaitingRoomRefusesPasses",alertstate="firing",queue="restarted",severity="critical"}', value: 300 }
+          - { labels: '{alertname="WaitingRoomRefusesPasses",alertstate="firing",queue="loan",severity="critical"}', value: 450 }
+          - { labels: '{alertname="WaitingRoomNobodyGetsIn",alertstate="firing",queue="stripped",severity="critical"}', value: 540 }
+          - { labels: '{alertname="WaitingRoomNobodyGetsIn",alertstate="firing",queue="nameless",severity="critical"}', value: 540 }
+          - { labels: '{alertname="WaitingRoomNobodyGetsIn",alertstate="firing",queue="half",severity="critical"}', value: 300 }
+          - { labels: '{alertname="WaitingRoomConfigConflict",alertstate="firing",queue="loan",severity="warning"}', value: 600 }
