@@ -54,6 +54,8 @@ jobs:
       WR_GUARD: ${{ github.workspace }}/guard
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0    # upgrade.py takes older releases from their tags
       # The guard stands behind the queue in one case.
       - uses: actions/checkout@v4
         with:
@@ -68,6 +70,7 @@ jobs:
       - run: python3 spec/waiting-room/e2e/smoke.py
       # With a database, and with a control plane.
       - run: docker pull -q postgres:17 && python3 spec/waiting-room/e2e/modes.py
+      - run: python3 spec/waiting-room/e2e/upgrade.py
       - run: python3 spec/waiting-room/e2e/browser.py
       - run: python3 spec/waiting-room/e2e/alerts.py
       # The rocks of this plugin and of the guard, installed together.

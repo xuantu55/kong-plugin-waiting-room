@@ -393,6 +393,8 @@ Normal Redis recovery takes about 7.5 s when nodes call Redis often. It lasts lo
 
 Do not use 1.0.0-rc.1: its queue can stand still for minutes when many people in a row take a place and leave. Nothing from 1.x carries over: different configuration, HTTP contract, and Redis key layout. Treat 2.x as a new queue (new `queue` name or new `redis.key_prefix`, and new signing keys).
 
+From one 2.x to the next the queue stays open: change the nodes one at a time, or change the files and run `kong reload`. Old and new nodes share the queue and accept each other's tickets and passes, so people who wait keep their place, and you can go back the same way. Tested from 2.0.0-rc.1 and from the last release, there and back. A setting that a new version adds is unknown to an old node: use it when every node runs the new version, and take it out before you go back.
+
 ## Known limits
 
 The percentages come from a simulation of the queue, at 50 guests per second.

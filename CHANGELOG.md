@@ -4,6 +4,11 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Tested: another version of the plugin while people wait, and the way back. The
+  README says how to go from one 2.x to the next.
+
 ## [2.0.0-rc.4] - 2026-12-30
 
 - Works with Kong 3.5.0 to 3.8.0 as well. LuaRocks installs `lua-resty-jwt` for
