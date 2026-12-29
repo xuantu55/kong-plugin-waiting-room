@@ -17,7 +17,7 @@ Kong plugin that lets signed-in users wait in a numbered queue before they reach
 1. Install from a checkout:
 
    ```bash
-   luarocks make kong-plugin-waiting-room-2.0.0rc1-1.rockspec
+   luarocks make kong-plugin-waiting-room-2.0.0rc2-1.rockspec
    ```
 
    This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, for which LuaRocks needs `curl` or `wget`. Use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/waiting-room/`; it holds all the Lua code of the plugin.
