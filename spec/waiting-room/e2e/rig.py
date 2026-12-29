@@ -1,6 +1,6 @@
 """Docker rig: Kong nodes with the plugin, a fake backend, a real Redis of each kind. Everything is removed at the end.
 
-Images: KONG_IMAGE (kong:3.9.1) and redis:$WR_REDIS (7.2). The rig works on a copy of the source, made when it starts:
+Images: KONG_IMAGE (kong:3.9.1) and redis:$WR_REDIS (7.2; valkey9 is Valkey 9). The rig works on a copy of the source, made when it starts:
 Docker on a Mac may show the old text of a file written a moment ago.
 """
 import base64
@@ -23,7 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools/fake-server"))
 import client  # noqa: E402  (the sample client that app teams read)
 
-KONG, REDIS = os.environ.get("KONG_IMAGE", "kong:3.9.1"), "redis:" + os.environ.get("WR_REDIS", "7.2")
+KONG, REDIS = os.environ.get("KONG_IMAGE", "kong:3.9.1"), ("redis:" + os.environ.get("WR_REDIS", "7.2")).replace("redis:valkey", "valkey/valkey:")
 GUARD = "release/backend-guard-0.1.2"
 INSTALLED = bool(os.environ.get("WR_INSTALLED"))  # the plugins are in the image, as rocks: Kong sees no source (test_rock.py)
 PASSWORD_REF, KEY_REF = "{vault://env/wr-redis-password}", "{vault://env/wr-key}"

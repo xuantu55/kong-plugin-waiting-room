@@ -342,6 +342,8 @@ case("T4.4 a lane that is still busy is not used again: the next call gets a con
   eq((call(c, "slow2", "a", "b", 0.3)), nil); second("busy2") -- a call that was given up and still runs
   sleep(0.8); works(c, "busy3", "b"); eq(ran("slow2"), 1)
 end)
+-- Every node knows the script that most cases share. Without it the first reply that a case loses can be a NOSCRIPT, for a call that did not run.
+each_node(function(r) assert(r:script("load", (script("common")))) end)
 together(cases)
 
 ---------------------------------------------------------------- alone: a fake clock, moved slots, a held refresh lock
@@ -378,14 +380,22 @@ end)
 if kind == "cluster" then
   local function slot(k) return assert(cli("c1"):cluster("keyslot", key(k))) end
   local function id(h) return assert(cli(h):cluster("myid")) end
-  -- Gives the slot of an unused key to another node; returns that node.
-  local function move(k)
+  -- Gives the slot of an unused key to another node; returns that node. With `half` the move stops on its way: the old node
+  -- owns the slot and sends every call for this key on with an ASK. The second value ends the move.
+  local function move(k, half)
     local n = slot(k); local from; for i = 1, 3 do local _, err = cli("c" .. i):get(key(k)); if not tostring(err):find("MOVED", 1, true) then from = i end end
     local to = from % 3 + 1
     assert(cli("c" .. to):cluster("setslot", n, "importing", id("c" .. from))); assert(cli("c" .. from):cluster("setslot", n, "migrating", id("c" .. to)))
-    for _, i in ipairs({ to, from, to % 3 + 1 }) do assert(cli("c" .. i):cluster("setslot", n, "node", id("c" .. to))) end
-    return "c" .. to
+    local function finish() for _, i in ipairs({ to, from, to % 3 + 1 }) do assert(cli("c" .. i):cluster("setslot", n, "node", id("c" .. to))) end end
+    if not half then finish() end
+    return "c" .. to, finish
   end
+  it("T33 ASK: while the slot moves, each call goes to the new node, once, also when that node does not know the script", function()
+    local c = conf("ask"); local to, finish = move("ask", true); local _, sha = script("ask"); eq(cli(to):script("exists", sha), { 0 })
+    local asks = 0; for i = 1, 3 do local _, err = cli("c" .. i):get(key("ask")); if tostring(err):find("^ASK ") then asks = asks + 1 end end
+    eq(asks, 1, "the old node says ASK")
+    for i = 1, 5 do if i == 4 then finish() end; local r, err = call(c, "ask", "x", 1, 1.5, "ask"); eq(err, nil, "call " .. i); eq(r, { i, "x" }) end
+  end)
   it("T4.3 MOVED: the call did not run, so it is sent to the new node, once", function()
     local c = conf("moved"); works(c, "moved0", 1, 1.5, "moved"); local to = move("moved"); assert(cli(to):script("load", (script("moved"))))
     works(c, "moved", 1, 1.5, "moved"); eq(ran("moved"), 1)

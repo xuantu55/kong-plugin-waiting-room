@@ -1,6 +1,6 @@
 # waiting-room
 
-Kong plugin that lets signed-in users wait in a numbered queue before they reach an API. People are let in at the rate you set (`admit_rate`), in the order they came, across all Kong nodes that share one Redis. Tested on Kong OSS 3.9.1 and 3.9.5, Redis 6.2, 7.2, and 8. Licensed under Apache-2.0.
+Kong plugin that lets signed-in users wait in a numbered queue before they reach an API. People are let in at the rate you set (`admit_rate`), in the order they came, across all Kong nodes that share one Redis. Tested on Kong OSS 3.9.1 and 3.9.5, Redis 6.2, 7.2, and 8, and Valkey 8 and 9. Licensed under Apache-2.0.
 
 ## What it does / what it does not do
 
@@ -332,7 +332,13 @@ App rules:
 
 - Set `maxmemory-policy noeviction` so queue data is not evicted.
 - With replicas, set `min-replicas-to-write 1`. Then a primary that is cut off from its replicas stops taking writes, and two primaries do not give out the same numbers.
-- An ACL user needs `+eval +evalsha +info +time +expire +@hash`, and what the client needs to connect (Sentinel, Cluster). Without `INFO` the script stops with an error: it reads the `run_id` of the server to see that the primary changed.
+- An ACL user needs the keys `~waiting-room:*` (your `key_prefix`) and these commands:
+  - every mode: `+eval +evalsha +info +time +expire +@hash`
+  - a `database` other than 0: `+select`
+  - mode `sentinel`: `+role`, and for the user of the Sentinels `+sentinel|get-master-addr-by-name`
+  - mode `cluster`: `+cluster|info +cluster|nodes +cluster|slots`, and `+asking` for the time in which a slot moves to another node
+
+  Without `INFO` the script stops with an error: it reads the `run_id` of the server to see that the primary changed.
 - At least one Kong node must reach Redis at intervals of less than 5 s, or the queue nearly stands still.
 
 ## Metrics

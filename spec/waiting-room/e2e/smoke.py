@@ -5,7 +5,7 @@ import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from rig import Rig, claims, client, eq, main, until
+from rig import ROOT, Rig, claims, client, eq, main, until
 
 TICKET, PASS = "X-Waiting-Room-Ticket", "X-Waiting-Room-Pass"
 PROMETHEUS = {"name": "prometheus"}
@@ -105,6 +105,50 @@ def flow(kind, auth):
             eq((m['recovering{queue="loan"}'], m['config_conflict{queue="loan"}'], m["dict_free_bytes"] > 0), (0, 0, True), "gauges")
             eq(m['serving{queue="loan"}'] > 0 and m['sync_age_seconds{queue="loan"}'] < 2, True, "gauges of the timer")
         quiet_logs(rig, guests)
+
+
+def half_moved(rig):
+    """Moves the queue to another node of the Cluster and stops before the slot follows: the old node answers each call with ASK."""
+    def cli(host, *words):
+        return rig.cli(host, *words, password=rig.password)
+    old, key = next((h, k) for h in rig.redis_hosts for k in cli(h, "keys", "waiting-room:*").split())
+    new = next(h for h in rig.redis_hosts if h != old)
+    slot = cli(old, "cluster", "keyslot", key)
+    eq(cli(new, "cluster", "setslot", slot, "importing", cli(old, "cluster", "myid")), "OK", "importing")
+    eq(cli(old, "cluster", "setslot", slot, "migrating", cli(new, "cluster", "myid")), "OK", "migrating")
+    eq(cli(old, "migrate", rig.ip(new), "6379", key, "0", "2000", "auth", rig.password), "OK", "the move of the key")
+    eq("ASK " + slot in cli(old, "exists", key), True, "the old node says ASK")
+
+
+def acl(kind):
+    """T33: a user of Redis with the keys and commands that the README names, and no other, is enough."""
+    text = (ROOT / "kong/plugins/waiting-room/README.md").read_text()
+    text = text[text.index("- An ACL user needs"):text.index("Without `INFO`")]
+    rights = {start: [w for part in line.split("`")[1::2] for w in part.split() if w[0] in "+~"]
+              for start in ("- An ACL", "- every mode", "- a `database`", "- mode `sentinel`", "- mode `cluster`")
+              for line in text.splitlines() if line.strip().startswith(start)}
+    eq((len(rights), all(rights.values())), (5, True), "what the README names: %s" % rights)
+    mode = [w for w in rights.get("- mode `%s`" % kind, []) if not w.startswith("+sentinel|")]
+    data = rights["- An ACL"] + rights["- every mode"] + mode + (rights["- a `database`"] if kind == "standalone" else [])
+    with Rig() as rig:
+        redis = {**rig.redis(kind), "username": "wr"}
+        users = [(h, 6379, data) for h in rig.redis_hosts]
+        if kind == "standalone":
+            redis["database"] = 1
+        if kind == "sentinel":
+            redis["sentinel_username"] = "wr"
+            users += [(n["host"], n["port"], [w for w in rights["- mode `sentinel`"] if w.startswith("+sentinel|")]) for n in redis["sentinel_nodes"]]
+        for host, port, may in users:
+            eq(rig.cli(host, "acl", "setuser", "wr", "on", ">" + rig.password, *may, port=port, password=rig.password), "OK", "the user on " + host)
+        rig.kong("k1", rig.config(redis, everywhere=[PROMETHEUS]))
+        each_open(rig)
+        if kind == "cluster":
+            half_moved(rig)
+        guest = Guest(rig, names(1)[0], ["k1"])
+        eq(guest.call("GET", "/api").status, 200, "the API")
+        for host, port, _ in users:
+            eq(rig.cli(host, "acl", "log", port=port, password=rig.password), "", "refused by " + host)
+        quiet_logs(rig, [guest])
 
 
 def no_dict():
@@ -418,6 +462,7 @@ def cors():
 CASES = {"%s_%s" % (kind, auth): functools.partial(flow, kind, {"jwt": "jwt", "key": "key-auth"}[auth])
          for kind, auth in (("standalone", "jwt"), ("standalone", "key"), ("sentinel", "jwt"), ("cluster", "key"))}
 CASES.update({"chain_" + kind: functools.partial(chain, kind, auth) for kind, auth in (("standalone", "jwt"), ("sentinel", "jwt"), ("cluster", "key-auth"))})
+CASES.update({"acl_" + kind: functools.partial(acl, kind) for kind in ("standalone", "sentinel", "cluster")})
 CASES.update({f.__name__: f for f in (no_dict, other_429, guard_no_dict, guard_redis_down, guard_pass_expired, cors)})
 
 if __name__ == "__main__":

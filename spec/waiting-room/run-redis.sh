@@ -1,5 +1,5 @@
 #!/bin/sh
-# usage: [KONG_IMAGE=kong:3.9.5] run-redis.sh 6.2|7.2|8 standalone|sentinel|cluster [file ...]
+# usage: [KONG_IMAGE=kong:3.9.5] run-redis.sh 6.2|7.2|8|valkey8|valkey9 standalone|sentinel|cluster [file ...]
 # Runs script/<file> against real Redis in Docker; everything is removed at the end.
 # Without a file: every file in script/ whose head has a line "kinds: ..." that names this kind.
 #
@@ -14,7 +14,7 @@ set -eu
 [ $# -ge 2 ] || { sed -n '2,4p' "$0" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../.." && pwd); dir=$root/spec/waiting-room; id=wrt$(od -An -N6 -tx1 /dev/urandom | tr -d " \n")
 kong=${KONG_IMAGE:-kong:3.9.1}; version=$1; kind=$2; shift 2
-case $version in 6.2|7.2|8) ;; *) echo "unknown Redis version: $version" >&2; exit 2 ;; esac
+case $version in 6.2|7.2|8) image=redis:$version ;; valkey[89]) image=valkey/valkey:${version#valkey} ;; *) echo "unknown Redis version: $version" >&2; exit 2 ;; esac
 case $kind in standalone|sentinel|cluster) ;; *) echo "unknown kind: $kind" >&2; exit 2 ;; esac
 [ $# -gt 0 ] || set -- $(cd "$dir/script" && grep -lE "^(--|#) kinds:.*\<$kind\>" -- *_spec.lua *.py 2>/dev/null || :)
 [ $# -gt 0 ] || { echo "no test for $kind" >&2; exit 1; }
@@ -23,7 +23,7 @@ docker network create $id >/dev/null # before the trap: a run removes only what 
 trap 'docker rm -f $(docker ps -aq --filter "label=wr=$id") >/dev/null 2>&1 || :; docker network rm $id >/dev/null 2>&1 || :' EXIT
 trap 'exit 1' INT TERM
 hosts=
-r() { n=$1; shift; hosts="$hosts $n"; docker run -d --label wr=$id --network $id --name "$id-$n" --network-alias "$n" -p "127.0.0.1::$port" "redis:$version" "$@" >/dev/null; }
+r() { n=$1; shift; hosts="$hosts $n"; docker run -d --label wr=$id --network $id --name "$id-$n" --network-alias "$n" -p "127.0.0.1::$port" "$image" "$@" >/dev/null; }
 until_ok() { what=$1; shift; try=0; until "$@" >/dev/null 2>&1; do try=$((try + 1)); [ $try -lt 150 ] || { echo "not ready: $what" >&2; exit 1; }; sleep 0.2; done; }
 cli() { h=$1; shift; docker exec "$id-$h" redis-cli "$@"; }
 says() { want=$1; shift; "$@" 2>/dev/null | tr -d '\r' | tr '\n' ' ' | grep -q "$want"; }

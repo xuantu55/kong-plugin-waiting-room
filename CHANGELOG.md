@@ -11,6 +11,9 @@ follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
   why its queues do not open.
 - Tested with a database and in hybrid mode. A control plane no longer warns
   that the shared dict is missing: it serves no queue and needs none.
+- Tested with Valkey 8 and 9.
+- The README names all the commands that an ACL user of Redis needs. Those for
+  Sentinel and Cluster were missing; without them no queue opens.
 - The README has a Dockerfile for an image with the plugin. The way it told
   before, `--tree` with `--deps-mode=all`, replaced LuaRocks' list of what Kong
   has, so a later `luarocks install` in that image could install it again.

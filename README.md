@@ -11,7 +11,7 @@ configuration field, the client contract, the metrics and the known limits.
 
 This is a release candidate. It needs Kong 3.5 or later. Every test runs with Kong OSS 3.9.1 and 3.9.5; the
 install and the main flows also with 3.5.0, 3.6.1, 3.7.1 and 3.8.0. The tests of the Redis scripts and calls run
-with Redis 6.2, 7.2 and 8, all others with 7.2.
+with Redis 6.2, 7.2 and 8, and with Valkey 8 and 9; all others with Redis 7.2.
 
 **Do not use 1.0.0-rc.1.** It was another design. When many people in a row take a place and leave, its queue
 can stand still for minutes. It gets no more fixes, and nothing carries over from it to 2.x.
