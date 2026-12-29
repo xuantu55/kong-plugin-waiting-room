@@ -258,6 +258,17 @@ case("T4.2 the time to connect counts too", function()
   faults.noconnect = { connect = function(_, _, port) return DEAD, port end }
   error_in_time(conf("noconnect", { timeout = 5000 }), "noconnect", 0, 1.6) -- the search for the primary or the slots may end earlier
 end)
+case("T4.2 the error of a call that ran out of time says what it was waiting for", function()
+  -- As when the DNS is silent: Kong gives up a lookup only after 10 s, so the call never hears of it.
+  faults.lookup = { connect = function() sleep(3); return nil, "too late" end }
+  faults.quiet = on_call(late(9)); works(conf("quiet0"), "quiet0")
+  local first = ({ standalone = "connecting to plain:6379", sentinel = "connecting to s1:26379", cluster = "finding the nodes of the cluster" })[kind]
+  local then_ = kind == "cluster" and "waiting for the cluster" or "waiting for a reply of "
+  for name, want in pairs({ lookup = first, quiet = then_ }) do
+    local r, err = call(conf(name, { timeout = 5000 }), name, "x", 1, 0.5); eq(r, nil)
+    eq(err:find("timeout: no reply within 0.5 s, while " .. want, 1, true), 1, err)
+  end
+end)
 case("T4.2 many short steps share one limit", function()
   faults.steps = { connect = function(_, h, p) sleep(0.6); return h, p end, reply = function(s) if is_call(s) then return late(0.6) end end }
   error_in_time(conf("steps", { timeout = 1000 }), "steps", 1.45, 1.6, 1.5, "steps")
@@ -347,6 +358,12 @@ local function fake(name, budget, at, delay, woke)
   local r, err = call(c, name, "x", 1, budget)
   redis.clock = clock; faults[name] = nil; wait(block); return r, err
 end
+it("T4.2 fake clock: a connection that comes after the limit does not change what the call was waiting for", function()
+  local clock, now = redis.clock, 1000; redis.clock = function() return now end
+  faults.latecomer = { connect = function(_, h, p) sleep(0.01); now = 1002; return h, p end } -- the caller waits by then
+  local ok, r, err = pcall(call, conf("latecomer"), "latecomer", "x"); redis.clock = clock; faults.latecomer = nil
+  assert(ok, r); eq(r, nil); eq(err:find(kind == "cluster" and "while finding" or "while connecting", 1, true) ~= nil, true, err)
+end)
 it("T4.2 fake clock: a reply at exactly 1.5 s is used", function() eq({ fake("exact", 1.5, 1001.5, 1.3) }, { { 1, "x" } }) end)
 it("T4.2 fake clock: a reply at exactly 1.5 s is used when the timer fires first in the same moment", function()
   for i = 1, 3 do eq({ fake("tie" .. i, 0.5, 1000.5, 0.505) }, { { 1, "x" } }) end

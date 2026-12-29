@@ -4,6 +4,11 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- The log says what a call to Redis was waiting for when its time ran out. When
+  the DNS does not answer, it now names the connection, not only a timeout.
+
 ## [2.0.0-rc.2] - 2026-12-29
 
 - The worker that keeps a node in step with Redis no longer holds on to memory:

@@ -134,12 +134,20 @@ local function run(cli, script, sha, key, args)
   return reply, err, broken
 end
 
+-- What a call that runs out of time was waiting for. A lookup in a DNS that is silent never fails within a call: Kong goes on
+-- asking for 10 s. So this is all that such a call can tell. A step that begins after the deadline is not what used up the time.
+local function step(conf, text)
+  if _M.clock() <= conf.deadline then conf.st.step = text end
+end
+
 -- A client that is connected and logged in, or nil, err.
 local function open(conf, host, port, pool, username, password)
+  local name = tostring(host) .. ":" .. tostring(port)
   local red = resty_redis:new()
   local t = conf.timeout or 500
   red:set_timeouts(t, t, t)
 
+  step(conf, "connecting to " .. name .. " (or looking up its name)")
   local ok, err = red:connect(host, port, {
     pool = pool,
     pool_size = POOL_SIZE,
@@ -148,6 +156,7 @@ local function open(conf, host, port, pool, username, password)
     server_name = conf.server_name,
   })
   if not ok then return nil, "connect failed: " .. tostring(err) end
+  step(conf, "waiting for a reply of " .. name)
 
   if red:get_reused_times() == 0 and password and password ~= "" then
     if username and username ~= "" then
@@ -326,12 +335,14 @@ local function cluster(conf, script, sha, key, args, lane)
     clients[id] = nil  -- busy until this call is done
   else
     -- Also the lane that is busy gets a client of its own, here: no waiting.
+    step(conf, "finding the nodes of the cluster (looking up names, connecting, asking for the slots)")
     cli, err = new_client(conf, hash, id)
     if not cli then failed[id] = (failed[id] or 0) + 1; return nil, err end
   end
 
   local reply, broken
   cli.config.read_timeout = patience(conf)
+  step(conf, "waiting for the cluster (or connecting to one of its nodes)")
   reply, err, broken = run(cli, script, sha, key, args)
   if broken then
     failed[id] = (failed[id] or 0) + 1  -- the client and its half-built pipeline are dropped; the next one starts at the next node
@@ -341,9 +352,9 @@ local function cluster(conf, script, sha, key, args, lane)
   return reply, err
 end
 
-local function attempt(deadline, conf, script, sha, key, args, lane)
+local function attempt(st, deadline, conf, script, sha, key, args, lane)
   conf = clean(conf)
-  conf.deadline = deadline  -- in our copy
+  conf.st, conf.deadline = st, deadline  -- in our copy
   local fn = conf.mode == "cluster" and cluster or conf.mode == "sentinel" and sentinel or standalone
   return fn(conf, script, sha, key, args, lane)
 end
@@ -361,7 +372,7 @@ end
 
 -- The body of the thread of a call: its outcome and the time of it go in `st`.
 local function work(st, deadline, conf, ...)
-  local ok, reply, err = pcall(attempt, deadline, conf, ...)
+  local ok, reply, err = pcall(attempt, st, deadline, conf, ...)
   if not ok then reply, err = nil, "redis error: " .. tostring(reply) end
   if reply == nil and not err then err = "no reply" end
   st.reply, st.err, st.at, st.done = reply, err and hide(tostring(err), conf), _M.clock(), true
@@ -375,7 +386,7 @@ function _M.eval(conf, script, sha, key, args, lane, budget)
   local deadline = _M.clock() + budget
   -- The thread of the call is never waited for with ngx.thread.wait: when it is given up and ends later, it must not touch
   -- the thread of a later call. It says that it is done through a semaphore that only this call knows.
-  local st = { sema = semaphore.new(0) }
+  local st = { sema = semaphore.new(0), step = "starting" }
   local thread, err = spawn(work, st, deadline, conf, script, sha, key, args, lane)
   if not thread then return nil, "redis error: " .. tostring(err) end
 
@@ -386,7 +397,7 @@ function _M.eval(conf, script, sha, key, args, lane, budget)
   end
 
   if not st.done or st.at > deadline then
-    return nil, "timeout: no reply within " .. tostring(budget) .. " s"
+    return nil, "timeout: no reply within " .. tostring(budget) .. " s, while " .. st.step
   end
   return st.reply, st.err
 end
