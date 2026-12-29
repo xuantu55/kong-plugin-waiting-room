@@ -21,7 +21,6 @@ from crowd import Person, state, total     # noqa: E402
 from rig import INSTALLED, KONG, Rig, claims, eq, main, sh, until     # noqa: E402
 
 LEAK = 25      # KB a round. A worker gets about 125 of the 500 guests of a round, so this is 200 bytes left behind by each
-SYNC = 3.4     # KB a second: what the worker that syncs gains by itself, without any guest, until it falls back by 1 MB (3.3 measured)
 GUESTS, ROUNDS, LONGEST = 500, int(os.environ.get("WR_ROUNDS_ABORT", "10")), 1     # LONGEST: seconds until the last one hangs up
 
 # What one worker holds, by a plugin of Kong that may run any code here. The lots are private to the handler, so it looks inside.
@@ -208,8 +207,7 @@ def abort(version):
             until("the metrics", lambda: total(rig, "issued_total") - before >= GUESTS, 5)
             eq((total(rig, "issued_total") - before, int(state(rig)["tail"]) - before), (GUESTS, GUESTS), "a second number for somebody in round %d" % turn)
         # The first rounds fill caches and pools of connections. A leak would go on with every round, in each worker that has guests.
-        # The worker that syncs is told apart in the note: its memory goes up by about 1 MB and falls back, again and again, also with
-        # no guest at all (measured for 21 minutes). So a slow machine, on which a round takes long, gives that worker more: SYNC.
+        # The worker that syncs is told apart in the note: it once kept each of its calls for 6 minutes, 3.6 KB a second.
         # The middle one of the steps from round to round: a worker of Kong may jump by 1 MB once, a leak grows in every round.
         grown = {pid: statistics.median(y[pid] - x[pid] for x, y in zip(memory[1:], memory[2:])) for pid in memory[-1]} if ROUNDS >= 6 else {}
         others = [kb for pid, kb in grown.items() if pid not in syncs]
@@ -219,8 +217,7 @@ def abort(version):
             ", ".join("%.0f" % kb for kb in others), ", ".join("%.0f" % grown[pid] for pid in syncs if pid in grown), long)
         if ROUNDS >= 6:
             eq(len(others) >= 2, True, "workers that never synced: %d" % len(others))
-            eq(max(others) < LEAK, True, note)
-            eq(all(kb < LEAK + SYNC * long for kb in grown.values()), True, note)
+            eq(max(grown.values()) < LEAK, True, note)
         return note
 
 

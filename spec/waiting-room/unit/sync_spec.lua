@@ -27,8 +27,8 @@ local function rig(over)
   function r.row(name) for _, row in ipairs(r.pushes[#r.pushes].rows) do if row.queue == name then return row end end end
   return r
 end
--- One beat; the calls that end at once have ended when it returns. Not sleep(0): what is woken after that wakes late.
-local function beat(r, premature) r.Y:tick(premature or false); ngx.sleep(0.001) end
+-- One beat; the calls that end at once have ended when it returns: each goes 1 ms later, in a timer.
+local function beat(r, premature) r.Y:tick(premature or false); ngx.sleep(0.005) end
 local function as(pid, fn) local real = ngx.worker.pid; ngx.worker.pid = function() return pid end; local good, err = pcall(fn); ngx.worker.pid = real; assert(good, err) end
 
 it("T9.6 start: a beat of 0.25 s for ever and a timer of nginx that hears of the exit, or the reason why not", function()
@@ -39,8 +39,32 @@ it("T9.6 start: a beat of 0.25 s for ever and a timer of nginx that hears of the
   ngx.timer.every = bad; local b, err = r.Y:start(); ngx.timer.every, _G.native_timer_every = good("kong"), bad; local c, err2 = r.Y:start()
   _G.native_timer_every = nil; local n = 0; ngx.timer.every = function() n = n + 1; return 1 end; local d = r.Y:start(); ngx.timer.every, _G.native_timer_every = real, native
   eq({ a, d, n }, { true, true, 2 }); eq({ b, c }, {}); for _, e in ipairs({ err, err2 }) do assert(e:find("no timers left", 1, true)) end; eq(#r.calls, 0)
-  eq(got.kong[1], 0.25); got.kong[2](false); ngx.sleep(0.001); eq(#r.calls, 1, "the function of the timer is a beat")
+  eq(got.kong[1], 0.25); got.kong[2](false); ngx.sleep(0.005); eq(#r.calls, 1, "the function of the timer is a beat")
   got.nginx[2](false); eq(left, 0); got.nginx[2](true); eq(left, 1); got.kong[2](true); ngx.sleep(0.001); eq({ left, #r.calls }, { 2, 1 }, "either timer tells of the exit")
+end)
+it("a call leaves nothing behind: Kong runs the beat in a thread of 2000 runs, and a thread that nobody waits for stays as long as that one", function()
+  local r = rig(); local kept = setmetatable({}, { __mode = "k" }); r.answer = function() kept[coroutine.running()] = true; return ok() end
+  as(1, function() for _ = 1, 50 do beat(r) end end); eq(#r.calls, 50); collectgarbage(); collectgarbage()
+  local n = 0; for _ in pairs(kept) do n = n + 1 end; assert(n <= 2, n .. " of 50 calls are still there")
+end)
+it("a call goes in a timer of nginx, not in one of Kong; without a timer, and in a worker that exits, it goes at once", function()
+  local r = rig(); local native, real, got = _G.native_timer_at, ngx.timer.at, {}
+  _G.native_timer_at = function(s, fn) got[#got + 1] = { s, fn }; return 1 end; ngx.timer.at = function() error("a timer of Kong") end
+  local good, err = pcall(function()
+    as(1, function() beat(r) end); eq({ #got, #r.calls }, { 1, 0 }); eq(got[1][1] > 0 and got[1][1] <= 0.001, true, "soon, and never 0"); eq(r.Y.flying[r.list[1].id], nil); got[1][2](true); eq(#r.calls, 1, "also when the worker exits meanwhile"); eq(r.Y.flying[r.list[1].id], 0)
+    _G.native_timer_at = function() return nil, "too many pending timers" end; as(1, function() beat(r) end); eq(#r.calls, 2, "no timer left")
+    _G.native_timer_at = function() error("no new timer in a worker that exits") end; r.Y.leaving = true; as(1, function() r.Y:step() end); eq(#r.calls, 3)
+  end); _G.native_timer_at, ngx.timer.at = native, real; assert(good, err)
+end)
+it("a queue with seven calls in flight gets no thread and no timer more", function()
+  local r = rig(); r.Y.flying[r.list[1].id] = 7; local native, spawn, n = _G.native_timer_at, ngx.thread.spawn, 0
+  local function no() n = n + 1; return nil end; _G.native_timer_at, ngx.thread.spawn = no, no
+  local good, err = pcall(r.Y.fly, r.Y, r.list[1]); _G.native_timer_at, ngx.thread.spawn = native, spawn; assert(good, err); eq({ n, #r.calls }, { 0, 0 })
+end)
+it("nginx takes a timer and then drops it, as when too many run: the queue is called again as soon as timers run", function()
+  local r = rig(); local native = _G.native_timer_at; _G.native_timer_at = function() return 1 end
+  local good, err = pcall(function() as(1, function() for _ = 1, 20 do beat(r) end end) end); _G.native_timer_at = native; assert(good, err)
+  eq(#r.calls, 0); as(1, function() beat(r) end); eq(#r.calls, 1)
 end)
 it("T9.6 one worker calls for every queue, busy or not; the others do not", function()
   local r = rig(); r.list = { queue("a"), queue("bb") }

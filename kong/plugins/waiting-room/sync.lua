@@ -96,15 +96,21 @@ end
 function Y:fly(q)
   local id = q.id
   if (self.flying[id] or 0) >= MAX_FLYING then return end
-  self.flying[id] = (self.flying[id] or 0) + 1
-  ngx.thread.spawn(function()
+  -- Counted when it runs, not before: nginx may take a timer and then drop it without a word to us, when too many run.
+  local function go()
+    if (self.flying[id] or 0) >= MAX_FLYING then return end      -- others may have started since
+    self.flying[id] = (self.flying[id] or 0) + 1
     local ok, rep = pcall(self.call, q, 0)
     if ok and rep then
       self.answered[id] = true
       self.locks:set(ANSWER .. id, true, FRESH)
     end
     self.flying[id] = self.flying[id] - 1
-  end)
+  end
+  -- A timer of its own for each call. nginx keeps a thread that nobody waits for until the one that made it ends, and Kong runs the
+  -- beat in a thread that lives for 2000 runs. A timer of nginx: calls to a Redis that hangs would hold up the timers of Kong.
+  -- A worker that exits gets no new timer. Never a delay of 0, as in batch.lua.
+  if self.leaving or not (_G.native_timer_at or ngx.timer.at)(0.001, go) then ngx.thread.spawn(go) end
 end
 
 -- One queue of a beat. `recovering` is read before the call: a call of this beat may open the window itself,

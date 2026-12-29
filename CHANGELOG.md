@@ -4,6 +4,11 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- The worker that keeps a node in step with Redis no longer holds on to memory:
+  it grew by about 1 MB for each queue in 6 minutes and then gave it back.
+
 ## [2.0.0-rc.1] - 2026-12-29
 
 A new plugin under the same name. The configuration, the client API and the
