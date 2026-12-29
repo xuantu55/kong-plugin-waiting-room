@@ -12,6 +12,9 @@ follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 - Tested with a database and in hybrid mode. A control plane no longer warns
   that the shared dict is missing: it serves no queue and needs none.
 - Tested with Valkey 8 and 9.
+- Tested with TLS to Redis, Sentinel and Cluster. The README now says that the
+  name in the certificate is checked only when `redis.server_name` is set, and
+  how Kong gets to trust a CA of your own.
 - The README names all the commands that an ACL user of Redis needs. Those for
   Sentinel and Cluster were missing; without them no queue opens.
 - The README has a Dockerfile for an image with the plugin. The way it told

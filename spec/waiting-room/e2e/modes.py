@@ -133,7 +133,7 @@ def hybrid():
         certs = {"KONG_CLUSTER_CERT": "/rig/cluster.crt", "KONG_CLUSTER_CERT_KEY": "/rig/cluster.key"}
         # As a user would: no shared dict on the control plane, and none of the secrets, which only the data planes need.
         rig.node("cp", {**rig.with_database(), **certs, "KONG_ROLE": "control_plane", "WR_KEY": None, "WR_REDIS_PASSWORD": None}, dict_size=None)
-        eq([x for x in rig.exec("cp", "env").splitlines() if x.startswith("WR_")], [], "secrets on the control plane")
+        eq([x.split("=")[0] for x in rig.exec("cp", "env").splitlines() if x.startswith("WR_")], [], "secrets on the control plane")
         eq(rig.queue_keys(), [], "keys in Redis before a data plane runs")
         plane = {**certs, "KONG_ROLE": "data_plane", "KONG_DECLARATIVE_CONFIG": "", "KONG_ADMIN_LISTEN": "off", "KONG_STATUS_LISTEN": "0.0.0.0:8001",
                  "KONG_CLUSTER_CONTROL_PLANE": "cp:8005", "KONG_CLUSTER_TELEMETRY_ENDPOINT": "cp:8006"}

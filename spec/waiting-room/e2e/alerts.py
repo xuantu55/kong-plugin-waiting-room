@@ -25,7 +25,7 @@ UNIT = {"s": 1, "m": 60, "h": 3600}
 
 @contextlib.contextmanager
 def watch(rig, nodes):
-    """-> a function that gives the alerts of now: {(name, node or None)}"""
+    """-> a function that gives the alerts of now: {(name, node or None)}. alerts("pending"): also those that come if nothing changes."""
     with tempfile.TemporaryDirectory() as folder:
         text = re.sub(r"(for: |offset |\[)(\d+)([smh])\b", lambda m: "%s%ds" % (m[1], int(m[2]) * UNIT[m[3]] // FASTER), RULES.read_text())
         pathlib.Path(folder, "rules.yml").write_text(text)
@@ -56,8 +56,8 @@ def watch(rig, nodes):
             return len(up) == len(nodes) and any(t["health"] == "up" for t in up)
         try:
             until("Prometheus reads the nodes", ready, 60, 0.3)
-            yield lambda: {(a["labels"]["alertname"][len("WaitingRoom"):], a["labels"].get("instance"))
-                           for a in ask("alerts")["alerts"] if a["state"] == "firing"}
+            yield lambda *more: {(a["labels"]["alertname"][len("WaitingRoom"):], a["labels"].get("instance"))
+                                 for a in ask("alerts")["alerts"] if a["state"] in ("firing", *more)}
         except Exception:
             print("the log of Prometheus:", pathlib.Path(folder, "log").read_text()[-2000:])
             raise
@@ -80,11 +80,11 @@ def guest(rig, node):
 
 
 def come(alerts, want, seconds, meanwhile=lambda: None):
-    """Exactly these alerts, together, within that time."""
+    """Exactly these alerts, together, within that time. None at all: and none that is about to come."""
     end, seen = time.time() + seconds, set()
     while time.time() < end:
         seen = alerts()
-        if seen == want:
+        if seen == want and (want or not alerts("pending")):
             return
         meanwhile()
         time.sleep(0.5)

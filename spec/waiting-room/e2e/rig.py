@@ -75,8 +75,10 @@ class Answer:
 
 
 class Rig:
-    def __init__(self, subnet=None):
-        """subnet: with one of its own, a container may come back with the address that it had."""
+    def __init__(self, subnet=None, tls=None):
+        """subnet: with one of its own, a container may come back with the address that it had.
+        tls: every Redis and Sentinel speaks only TLS, with a certificate for this name from a CA of its own (/rig/ca.crt)."""
+        self.tls = tls
         self.subnet = ["--subnet", subnet] if subnet else []
         self.id = "wre" + secrets.token_hex(4)
         self.dir = pathlib.Path.home() / ".cache/waiting-room-rig" / self.id
@@ -90,6 +92,8 @@ class Rig:
             shutil.copytree(ROOT / part, self.dir / "src" / part)
         sh("docker", "network", "create", *self.subnet, self.id)
         try:
+            if self.tls:
+                self.certificates()
             self.run("backend", KONG, "/usr/local/openresty/nginx/sbin/nginx", "-p", "/tmp", "-c", "/w/spec/waiting-room/e2e/backend.conf", "-g", "daemon off;")
         except Exception:
             self.__exit__(True)
@@ -171,9 +175,38 @@ class Rig:
     def ip(self, name):
         return sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self.id + "-" + name)
 
-    def cli(self, name, *cmd, port=6379, password=None):
+    def certificates(self):
+        """In /rig, all for one key, redis.key: good.crt; name.crt, for another name; ca.crt is the CA of both; stranger.crt, from a CA that nobody trusts."""
+        def openssl(*a):
+            sh("openssl", *a, cwd=self.dir)
+        openssl("genrsa", "-out", "redis.key", "2048")
+        for ca in ("ca", "other-ca"):
+            openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=%s of this test" % ca, "-keyout", ca + ".key", "-out", ca + ".crt")
+        for crt, name, ca in (("good", self.tls, "ca"), ("name", "other.test", "ca"), ("stranger", self.tls, "other-ca")):
+            (self.dir / "name.ext").write_text("subjectAltName=DNS:%s\n" % name)
+            openssl("req", "-new", "-key", "redis.key", "-subj", "/CN=" + name, "-out", "redis.csr")
+            openssl("x509", "-req", "-in", "redis.csr", "-CA", ca + ".crt", "-CAkey", ca + ".key", "-CAcreateserial", "-days", "2", "-extfile", "name.ext", "-out", crt + ".crt")
+        (self.dir / "redis.key").chmod(0o644)       # Redis runs as another user
+
+    def tls_settings(self, port):
+        """name -> value, for a redis-server or a Sentinel."""
+        if not self.tls:
+            return {"port": str(port)}
+        # Redis 8 checks the name when servers call each other, and they do so by address.
+        name = {"tls-expected-peer-name": self.tls} if REDIS.startswith("redis:8") else {}
+        return {"port": "0", "tls-port": str(port), "tls-cert-file": "/rig/good.crt", "tls-key-file": "/rig/redis.key", "tls-ca-cert-file": "/rig/ca.crt",
+                "tls-auth-clients": "no", "tls-replication": "yes", **name}
+
+    def server(self, name, *settings):
+        tls = [x for k, v in self.tls_settings(6379).items() for x in ("--" + k, v)]
+        self.run(name, REDIS, "redis-server", "--save", "", "--requirepass", self.password, "--masterauth", self.password, *tls, *settings)
+
+    def cli(self, name, *cmd, port=6379, password=None, check=False):
+        """check: no connection is an error, not an empty answer."""
         auth = ["-a", password, "--no-auth-warning"] if password else []
-        return self.exec(name, "redis-cli", "-p", str(port), *auth, *cmd, check=False)
+        if self.tls:
+            auth += ["--tls", "--insecure"]     # redis-cli 8 wants the address it calls in the certificate
+        return self.exec(name, "redis-cli", "-p", str(port), *auth, *cmd, check=check)
 
     # Redis -> the `redis` part of the config. The password is always told through the vault `env`.
 
@@ -181,7 +214,7 @@ class Rig:
         return getattr(self, kind)()
 
     def standalone(self):
-        self.run("redis", REDIS, "redis-server", "--save", "", "--requirepass", self.password)
+        self.server("redis")
         until("redis", lambda: self.cli("redis", "ping", password=self.password) == "PONG")
         self.redis_hosts = ["redis"]
         return {"mode": "standalone", "host": "redis", "password": PASSWORD_REF}
@@ -209,7 +242,7 @@ class Rig:
         # Redis 8 wants TLS between the nodes, or this.
         bus = ["--cluster-bus-port-protected-mode", "no"] if REDIS.startswith("redis:8") else []
         for n in names:
-            self.run(n, REDIS, "redis-server", "--save", "", "--cluster-enabled", "yes", "--cluster-node-timeout", "5000", "--requirepass", self.password, "--masterauth", self.password, *bus)
+            self.server(n, "--cluster-enabled", "yes", "--cluster-node-timeout", "5000", *(["--tls-cluster", "yes"] if self.tls else bus))
         for n in names:
             until(n, lambda: self.cli(n, "ping", password=self.password) == "PONG")
         self.cli("c1", "--cluster", "create", *[self.ip(n) + ":6379" for n in names], "--cluster-replicas", str(replicas), "--cluster-yes", password=self.password)
@@ -219,15 +252,14 @@ class Rig:
         return {"mode": "cluster", "cluster_nodes": [{"host": n, "port": 6379} for n in names], "password": PASSWORD_REF}
 
     def sentinel(self):
-        auth = ["--requirepass", self.password, "--masterauth", self.password]
-        self.run("h1", REDIS, "redis-server", "--save", "", *auth)
+        self.server("h1")
         until("h1", lambda: self.cli("h1", "ping", password=self.password) == "PONG")
         h1 = self.ip("h1")
         for n in ("h2", "h3"):
-            self.run(n, REDIS, "redis-server", "--save", "", *auth, "--replicaof", h1, "6379")
+            self.server(n, "--replicaof", h1, "6379")
         for n in ("h2", "h3"):
             until(n, lambda: "master_link_status:up" in self.cli(n, "info", "replication", password=self.password))
-        lines = ["port 26379", "requirepass " + self.password, "sentinel monitor main %s 6379 2" % h1, "sentinel auth-pass main " + self.password,
+        lines = [k + " " + v for k, v in self.tls_settings(26379).items()] + ["requirepass " + self.password, "sentinel monitor main %s 6379 2" % h1, "sentinel auth-pass main " + self.password,
                  "sentinel down-after-milliseconds main 1000", "sentinel failover-timeout main 5000"]
         for n in ("s1", "s2", "s3"):
             self.run(n, REDIS, "sh", "-c", "printf '%s\\n' \"$@\" > /tmp/s.conf; exec redis-server /tmp/s.conf --sentinel", "sh", *lines)

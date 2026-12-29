@@ -63,6 +63,11 @@ def quiet_logs(rig, guests, admin=None):
         eq("GET /" in text or "POST /" in text, True, "the log was read")
 
 
+def no_failed_call(rig):
+    """A call to Redis that fails now and then would still let the guests through, as the next one comes soon."""
+    eq([x for n in rig.nodes for x in rig.logs(n).splitlines() if "waiting-room: a call for queue" in x], [], "failed calls to Redis")
+
+
 def each_open(rig):
     """Each node opens by itself: one may be ready while another still waits for its view of Redis. Needs PROMETHEUS in the config."""
     for n in rig.nodes:
@@ -108,7 +113,7 @@ def flow(kind, auth):
 
 
 def half_moved(rig):
-    """Moves the queue to another node of the Cluster and stops before the slot follows: the old node answers each call with ASK."""
+    """Moves the queue to another node of the Cluster and stops before the slot follows: the old node answers each call with ASK. Returns the new node."""
     def cli(host, *words):
         return rig.cli(host, *words, password=rig.password)
     old, key = next((h, k) for h in rig.redis_hosts for k in cli(h, "keys", "waiting-room:*").split())
@@ -118,6 +123,7 @@ def half_moved(rig):
     eq(cli(old, "cluster", "setslot", slot, "migrating", cli(new, "cluster", "myid")), "OK", "migrating")
     eq(cli(old, "migrate", rig.ip(new), "6379", key, "0", "2000", "auth", rig.password), "OK", "the move of the key")
     eq("ASK " + slot in cli(old, "exists", key), True, "the old node says ASK")
+    return new
 
 
 def acl(kind):
@@ -147,8 +153,60 @@ def acl(kind):
         guest = Guest(rig, names(1)[0], ["k1"])
         eq(guest.call("GET", "/api").status, 200, "the API")
         for host, port, _ in users:
-            eq(rig.cli(host, "acl", "log", port=port, password=rig.password), "", "refused by " + host)
+            eq(rig.cli(host, "acl", "log", port=port, password=rig.password, check=True), "", "refused by " + host)
         quiet_logs(rig, [guest])
+        no_failed_call(rig)
+
+
+def tls(kind):
+    """T34: Redis, Sentinel and the nodes of a Cluster speak only TLS, with certificates for redis.test from a CA of their own."""
+    with Rig(tls="redis.test") as rig:
+        redis = {**rig.redis(kind), "ssl": True, "username": "wr"}
+        trust = {"KONG_LUA_SSL_TRUSTED_CERTIFICATE": "system,/rig/ca.crt"}
+
+        def cli(host, *words):
+            return rig.cli(host, *words, password=rig.password, check=True)
+
+        def node(name, env=trust, **more):
+            rig.kong(name, rig.config({**redis, **more}, everywhere=[PROMETHEUS]), env=env)
+
+        for h in rig.redis_hosts:
+            eq(cli(h, "acl", "setuser", "wr", "on", ">" + rig.password, "~*", "+@all"), "OK", "the user on " + h)
+        node("k1", server_name="redis.test")
+        node("k2")                          # no name: only the CA is checked, as the README says
+        node("k3", env=None, ssl_verify=False)
+        guests = [Guest(rig, u, [n]) for u, n in zip(names(3), rig.nodes)]
+
+        def reach(host):
+            """Which nodes of Kong are logged in there, and which had an answer of Redis in the last 2 s. The timer calls every 0.2 s."""
+            text = cli(host, "client", "list").splitlines()
+            return ([n for n in rig.nodes if any(" addr=%s:" % rig.ip(n) in x and " user=wr " in x for x in text)],
+                    [n for n in rig.nodes if rig.metrics(n)['sync_age_seconds{queue="loan"}'] < 2])
+
+        def each_certificate(host):
+            """`host` has the data. How to get there is known, or others tell it, and they still show the good certificate."""
+            for crt, who in (("name", ["k2", "k3"]), ("stranger", ["k3"]), ("good", ["k1", "k2", "k3"])):
+                eq(cli(host, "config", "set", "tls-cert-file", "/rig/%s.crt" % crt), "OK", "the new certificate")
+                cli(host, "client", "kill", "user", "wr")
+                until("with %s.crt on %s only %s get there" % (crt, host, who), lambda: reach(host) == (who, who), 15, 0.2)
+
+        each_open(rig)
+        for g in guests:
+            eq(g.call("GET", "/api").status, 200, "the API")
+        quiet_logs(rig, guests)
+        no_failed_call(rig)
+        key = rig.queue_keys()[0]
+        each_certificate(next(h for h in rig.redis_hosts if key in cli(h, "keys", "*") and "role:master" in cli(h, "info", "replication")))
+        if kind == "cluster":
+            each_certificate(half_moved(rig))       # a call goes to the old node, and from there to this one
+        node("k4", server_name="other.test")
+        node("k5", env=None)
+        node("k6", env=None, server_name="redis.test")
+        # The first connection of each: to Redis, to a Sentinel, to a node of the Cluster that tells the slots.
+        first = {"standalone": "failed: connect failed: ", "sentinel": "failed: sentinel: s", "cluster": "try_hosts_slots(): unable to connect "}[kind]
+        for n, why in (("k4", "certificate host mismatch"), ("k5", "self-signed certificate in certificate chain"), ("k6", "self-signed certificate in certificate chain")):
+            until("%s says %s%s" % (n, first, why), lambda: any(first in x and why in x for x in rig.logs(n).splitlines()))
+            eq(rig.metrics(n).get('recovering{queue="loan"}'), 1, "the queue on %s is not open" % n)
 
 
 def no_dict():
@@ -255,7 +313,7 @@ def chain(kind, auth):
     with Rig() as rig:
         rig.add_guard()
         redis, who = rig.redis(kind), names(limit + 2)
-        guard = [{"name": "backend-guard", "config": {"limit": limit, "limit_scope": "cluster", "hold_timeout": 0, "group": "loan-api", "redis": redis}}]
+        guard = [{"name": "backend-guard", "config": {"limit": limit, "limit_scope": "cluster", "hold_timeout": 1, "group": "loan-api", "redis": redis}}]
         config = rig.config(redis, auth, users=who, queue={"admit_rate": 100}, api=guard, everywhere=[PROMETHEUS])
         with ThreadPoolExecutor() as pool:
             list(pool.map(lambda n: rig.kong(n, config, plugins="bundled,waiting-room,backend-guard"), nodes))
@@ -267,7 +325,8 @@ def chain(kind, auth):
             g.enter()
         passes = [g.pass_token for g in guests]
         with ThreadPoolExecutor(limit) as pool:
-            # Half of them on each node, where they stay: a free slot is given to the node that asks for it, but not at once.
+            # Half of them on each node, where they stay: a free slot goes to the node where a request waits for it. With `hold_timeout` 0
+            # it may be gone again each time that a refused guest comes back.
             for i, g in enumerate(holders):
                 g.nodes = [nodes[i % 2]]
             held = [pool.submit(g.call, "POST", "/api/hold", b"{}") for g in holders]
@@ -463,6 +522,7 @@ CASES = {"%s_%s" % (kind, auth): functools.partial(flow, kind, {"jwt": "jwt", "k
          for kind, auth in (("standalone", "jwt"), ("standalone", "key"), ("sentinel", "jwt"), ("cluster", "key"))}
 CASES.update({"chain_" + kind: functools.partial(chain, kind, auth) for kind, auth in (("standalone", "jwt"), ("sentinel", "jwt"), ("cluster", "key-auth"))})
 CASES.update({"acl_" + kind: functools.partial(acl, kind) for kind in ("standalone", "sentinel", "cluster")})
+CASES.update({"tls_" + kind: functools.partial(tls, kind) for kind in ("standalone", "sentinel", "cluster")})
 CASES.update({f.__name__: f for f in (no_dict, other_429, guard_no_dict, guard_redis_down, guard_pass_expired, cors)})
 
 if __name__ == "__main__":

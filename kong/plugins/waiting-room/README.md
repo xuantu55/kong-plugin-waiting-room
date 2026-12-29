@@ -251,9 +251,9 @@ Instances with the same `queue`, `redis` and `redis.key_prefix` are one queue. G
 | `redis.sentinel_password` | | queue_endpoint | Optional. Encrypted, referenceable. |
 | `redis.username` | | queue_endpoint | Optional Redis ACL user. Encrypted, referenceable. |
 | `redis.password` | | queue_endpoint | Optional. Encrypted, referenceable. |
-| `redis.ssl` | `false` | queue_endpoint | TLS to Redis. |
-| `redis.ssl_verify` | `true` | queue_endpoint | Verify server certificate. |
-| `redis.server_name` | | queue_endpoint | TLS SNI. |
+| `redis.ssl` | `false` | queue_endpoint | TLS to Redis, and in mode `sentinel` also to the Sentinels. |
+| `redis.ssl_verify` | `true` | queue_endpoint | Accept only a certificate from a CA that Kong trusts. The name in it is checked only when `redis.server_name` is set. |
+| `redis.server_name` | | queue_endpoint | With `redis.ssl_verify`, the name that the certificate must have. Also sent as SNI. Set it whenever `redis.ssl` is on. |
 | `redis.timeout` | `500` | queue_endpoint | 50–1000 ms, for each step such as connecting. A whole call may take 1.5 s. |
 | `redis.key_prefix` | `waiting-room` | queue_endpoint | 1–64 characters `[A-Za-z0-9_.:-]`. Use different prefixes when two separate Kong clusters share one Redis. |
 
@@ -339,6 +339,7 @@ App rules:
   - mode `cluster`: `+cluster|info +cluster|nodes +cluster|slots`, and `+asking` for the time in which a slot moves to another node
 
   Without `INFO` the script stops with an error: it reads the `run_id` of the server to see that the primary changed.
+- With TLS (`ssl: true`), leave `ssl_verify` on and set `server_name` to a name that is in the certificate of every Redis node, and of every Sentinel. Without `server_name`, any certificate from a CA that Kong trusts is accepted; without `ssl_verify`, any certificate at all. For a CA of your own, set `KONG_LUA_SSL_TRUSTED_CERTIFICATE=system,/path/to/ca.crt` on the Kong nodes.
 - At least one Kong node must reach Redis at intervals of less than 5 s, or the queue nearly stands still.
 
 ## Metrics
