@@ -1,0 +1,31 @@
+# One queue in front of one API, both roles. `kong config parse` must take this file.
+_format_version: "3.0"
+services:
+  - name: queue
+    url: http://127.0.0.1:1
+    routes:
+      - name: queue
+        paths: ["/queue"]
+        plugins:
+          - name: waiting-room
+            config:
+              role: queue_endpoint
+              queue: loan
+              identity: { source: jwt_claim, name: sub }
+              signing_keys:
+                - { id: "2026-12", secret: "{vault://env/wr-key-2026-12}" }
+              admit_rate: 50
+              redis: { mode: standalone, host: redis.example.com }
+  - name: api
+    url: http://api.example.com
+    routes:
+      - name: api
+        paths: ["/api"]
+        plugins:
+          - name: waiting-room
+            config:
+              role: pass_check
+              queue: loan
+              identity: { source: jwt_claim, name: sub }
+              signing_keys:
+                - { id: "2026-12", secret: "{vault://env/wr-key-2026-12}" }

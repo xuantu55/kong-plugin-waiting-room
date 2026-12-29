@@ -1,7 +1,5 @@
-.DS_Store
-.vscode/
-.idea/
 __pycache__/
 *.pyc
-rig/out/
-*.log
+*.rock
+.DS_Store
+servroot/
