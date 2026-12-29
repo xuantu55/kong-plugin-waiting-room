@@ -1,0 +1,36 @@
+name: release
+
+# A tag puts its rockspec on LuaRocks, once the tests of the same commit are green.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  luarocks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262      # v4
+      - name: The tag, the rockspec and the changelog name one version
+        run: sh tools/release-check.sh "$GITHUB_REF_NAME"
+      - name: The tests of this commit on main are green
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 100); do
+            got=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/waiting-room.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push" --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"')
+            echo "$got"
+            case $got in "completed success") exit 0 ;; completed*) exit 1 ;; esac
+            sleep 30
+          done
+          exit 1
+      # The key is only in the last step, which runs no code but the script and curl.
+      - run: bash tools/luarocks-pack.sh "$RUNNER_TEMP/rock"
+      - name: Upload
+        env:
+          LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
+        run: bash tools/luarocks-upload.sh "$RUNNER_TEMP"/rock/*.rockspec "$RUNNER_TEMP"/rock/*.src.rock

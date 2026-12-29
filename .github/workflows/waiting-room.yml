@@ -61,6 +61,7 @@ jobs:
           ref: v0.1.2
           path: guard
       - run: docker pull -q "$KONG_IMAGE" && docker pull -q redis:7.2
+      - run: python3 tools/test_release.py
       - run: python3 spec/waiting-room/e2e/test_client.py
       - run: python3 spec/waiting-room/test_readme.py
       - run: python3 spec/waiting-room/e2e/smoke.py

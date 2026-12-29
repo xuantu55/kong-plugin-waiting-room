@@ -311,9 +311,10 @@ class Rig:
         return r.stdout + r.stderr
 
     def ask(self, node, method, path, headers=None, body=None, port=8000):
+        wait = 30 + float((headers or {}).get("x-hold", 0))      # the backend holds it that long
         # On a Mac, the port relay of Docker cuts some of many connections that come at once. Again only while nothing was sent.
         for left in range(5, -1, -1):
-            c = http.client.HTTPConnection("127.0.0.1", self.ports[node, port], timeout=30)
+            c = http.client.HTTPConnection("127.0.0.1", self.ports[node, port], timeout=wait)
             try:
                 c.connect()
                 break

@@ -5,10 +5,20 @@ import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from rig import Rig, client, eq, main, until
+from rig import Rig, claims, client, eq, main, until
 
 TICKET, PASS = "X-Waiting-Room-Ticket", "X-Waiting-Room-Pass"
 PROMETHEUS = {"name": "prometheus"}
+# Counts how often backend-guard keeps a request to wait for a slot: every wait, however short, starts with this one function.
+# In front of the login, so x-waits only asks for the number.
+WAITS = {"name": "pre-function", "config": {"access": ["""
+local slots, seen = require "kong.plugins.backend-guard.slots", ngx.shared.kong_locks
+if not slots.counted then
+  local real = assert(slots.wait_enter, "backend-guard has no wait_enter any more")
+  slots.counted, slots.wait_enter = true, function(...) seen:incr("test:waits", 1, 0); return real(...) end
+end
+if kong.request.get_header("x-waits") then return kong.response.exit(200, { waits = seen:get("test:waits") or 0 }) end
+"""]}}
 
 
 class Guest(client.Client):
@@ -155,7 +165,17 @@ def other_429():
 
 def came_through(rig):
     """The requests with x-try that the backend got, in the order in which they ended."""
+    return [{k: v for k, v in x.items() if k not in ("end", "took")} for x in told_by_backend(rig)]
+
+
+def told_by_backend(rig):
     return [json.loads(x[4:]) for x in rig.logs("backend").splitlines() if x.startswith("TRY ")]
+
+
+def peak(rig, what):
+    """The most requests of this x-try that the backend had at one moment, by its own clock."""
+    spans = [(x["end"] - x["took"], x["end"]) for x in told_by_backend(rig) if x["try"] == what]
+    return max(sum(a <= start < b for a, b in spans) for start, _ in spans)
 
 
 def guard_each(rig, name):
@@ -266,6 +286,106 @@ def guard_no_dict():
         quiet_logs(rig, [guest])
 
 
+def guard_redis_down():
+    """The Redis that both plugins use dies and comes back empty: who has a pass goes on, the guard still limits, the queue opens again."""
+    limit, nodes = 4, ["k1", "k2"]
+    with Rig() as rig:
+        rig.add_guard()
+        redis = rig.redis()
+        guard = [{"name": "backend-guard", "config": {"limit": limit, "limit_scope": "cluster", "hold_timeout": 0, "group": "loan-api", "redis": redis}}]
+        config = rig.config(redis, queue={"admit_rate": 100}, api=[WAITS, *guard], everywhere=[PROMETHEUS])
+        with ThreadPoolExecutor() as pool:
+            list(pool.map(lambda n: rig.kong(n, config, plugins="bundled,waiting-room,backend-guard", env={"KONG_UNTRUSTED_LUA": "on"}), nodes))
+        each_open(rig)
+        until("the guard knows both nodes", lambda: guard_sum(rig, "nodes") == 4, 15, 0.2)
+        guests = [Guest(rig, n, nodes) for n in names(13)]
+        *crowd, late = guests
+        for g in crowd:
+            g.enter()
+
+        def at_once(what, most):
+            """All of the crowd hold a request for 5 s, half of them on each node, one try each. -> how many each node let through"""
+            with ThreadPoolExecutor(len(crowd)) as pool:
+                got = list(pool.map(lambda x: rig.ask(nodes[x[0] % 2], "POST", "/api/" + what, {**x[1].login(), PASS: x[1].pass_token, "x-hold": "5", "x-try": what}, b"{}"), enumerate(crowd)))
+            says = [(r.status, r.body.get("source"), r.body.get("reason")) for r in got]
+            eq(set(says) <= {(200, None, None), (429, "backend-guard", "capacity")}, True, "answers %s: %s" % (what, sorted(set(says), key=str)))
+            let = [sum(r.status == 200 for r in got[i::2]) for i in range(2)]
+            eq(1 <= sum(let) < len(crowd), True, "some got through and some were refused, %s: %s" % (what, let))
+            # The guard has no hold, so nobody waits for a slot.
+            eq([rig.ask(n, "GET", "/api", {"x-waits": "1"}).body for n in nodes], [{"waits": 0}] * 2, "requests that the guard kept waiting, by node, " + what)
+            settles(lambda: sum(x["try"] == what for x in came_through(rig)), sum(let), "what the backend got, " + what)
+            # Not the number let through: on a slow machine a late one takes the slot of one that has ended.
+            eq(peak(rig, what) <= most, True, "at the same time in the backend, %s: %d" % (what, peak(rig, what)))
+            return let
+        before = at_once("before", limit)
+        rig.kill("redis")
+        until("both plugins have missed Redis for 4 s", lambda: min([rig.metrics(n)['sync_age_seconds{queue="loan"}'] for n in nodes] + guard_each(rig, "sync_age_seconds")) > 4, 30, 0.3)
+        # Without Redis a node keeps its share, or uses one slot (fallback_limit) when it had none.
+        away = at_once("away", limit + 1)
+        eq(min(away) >= 1, True, "each node lets somebody through without Redis: %s" % away)
+        for n in nodes:
+            r = rig.ask(n, "POST", "/queue", late.login())
+            eq((r.status, r.body.get("source"), r.body.get("reason")), (503, "waiting-room", "unavailable"), "a newcomer on %s without Redis" % n)
+        rig.start("redis")
+        late.enter()
+        eq(late.call("POST", "/api", b"{}").status, 200, "the newcomer in the end")
+        each_open(rig)
+        settles(lambda: max([rig.metrics(n)['sync_age_seconds{queue="loan"}'] for n in nodes] + guard_each(rig, "sync_age_seconds")) < 3, True, "both talk to Redis again")
+        settles(lambda: (guard_sum(rig, "nodes"), guard_sum(rig, "inflight")), (4, 0), "the guard knows both nodes again, and holds nothing")
+        after = at_once("after", limit)
+        eq([g.count("POST") for g in guests], [1] * len(guests), "numbers taken")
+        quiet_logs(rig, guests)
+        return "of %d at once, with a limit of %d, by node: %s before, %s without Redis, %s after" % (len(crowd), limit, before, away, after)
+
+
+def guard_pass_expired():
+    """The guard stays full for longer than a pass lives: 429 with the pass, then 403 pass_expired, then the guest queues once more and gets through."""
+    with Rig() as rig:
+        rig.add_guard()
+        guard = [{"name": "backend-guard", "config": {"limit": 1, "limit_scope": "node", "hold_timeout": 0}}]
+        rig.kong("k1", rig.config(rig.redis(), queue={"admit_rate": 100, "claim_window": 30, "pass_ttl": 40}, api=guard, everywhere=[PROMETHEUS]),
+                 plugins="bundled,waiting-room,backend-guard")
+        each_open(rig)
+        holder, alice = guests = [Guest(rig, n, ["k1"]) for n in names(2)]
+        holder.extra, alice.extra = {"x-hold": "50", "x-try": "hold"}, {"x-try": "alice"}
+        for g in guests:
+            g.enter()
+        old, asked, send, times = alice.pass_token, len(alice.sent), alice.send, []
+        eq(claims(old)["exp"] - claims(old)["iat"], 40, "the life of the pass")
+
+        def timed(*a, **k):
+            """The time before and after each request."""
+            before = rig.now()
+            r = send(*a, **k)
+            times.append((before, rig.now()))
+            return r
+        alice.send = timed
+        with ThreadPoolExecutor(1) as pool:
+            held = pool.submit(holder.call, "POST", "/api/hold", b"{}")
+            until("the guard is full", lambda: guard_sum(rig, "inflight") == 1, 15, 0.2)
+            eq(alice.call("POST", "/api/orders", b'{"amount":7}').status, 200, "alice in the end")
+            eq(held.result().status, 200, "the holder, whose pass ended while the request ran")
+        eq(len(times), len(alice.sent) - asked, "times")
+        api = [(x[2:], y[2]) for x, y in zip(alice.sent[asked:], alice.full[asked:]) if x[1] != "/queue"]
+        busy = (429, "backend-guard", "capacity")
+        refused = [i for i, x in enumerate(api) if x[0] == (403, "waiting-room", "pass_expired")]
+        eq(len(refused), 1, "answers pass_expired: %s" % [x[0] for x in api])
+        eq({x for x in api[:refused[0]]}, {(busy, old)}, "until the pass ended")
+        # Up to the first refusal there are only calls of the API, so the times go with them. 5 s: the leeway of the plugin.
+        # 0.5 s: the clock here and the one of the containers.
+        end = claims(old)["exp"] + 5
+        eq(times[refused[0] - 1][0] <= end + 0.5, True, "the last try that the old pass was good for came %.1f s after its end" % (times[refused[0] - 1][0] - end))
+        eq(times[refused[0]][1] > end - 0.5, True, "pass_expired came %.1f s too early" % (end - times[refused[0]][1]))
+        new = alice.pass_token
+        eq(new != old, True, "a new pass")
+        eq({x for x in api[refused[0] + 1:-1]} | {(busy, new)}, {(busy, new)}, "with the new pass")
+        eq(api[-1], ((200, None, None), new), "the last try")
+        eq([g.count("POST") for g in guests], [1, 2], "numbers taken")
+        settles(lambda: sorted(x["try"] for x in came_through(rig)), ["alice", "hold"], "what the backend got, each once")
+        quiet_logs(rig, guests)
+        return "%d tries with the first pass, %d with the second" % (refused[0] + 1, len(api) - refused[0] - 1)
+
+
 def cors():
     """T12.6: a page of another domain may send both headers and read Retry-After."""
     web = "https://web.example.com"
@@ -289,7 +409,7 @@ def cors():
 CASES = {"%s_%s" % (kind, auth): functools.partial(flow, kind, {"jwt": "jwt", "key": "key-auth"}[auth])
          for kind, auth in (("standalone", "jwt"), ("standalone", "key"), ("sentinel", "jwt"), ("cluster", "key"))}
 CASES.update({"chain_" + kind: functools.partial(chain, kind, auth) for kind, auth in (("standalone", "jwt"), ("sentinel", "jwt"), ("cluster", "key-auth"))})
-CASES.update({f.__name__: f for f in (no_dict, other_429, guard_no_dict, cors)})
+CASES.update({f.__name__: f for f in (no_dict, other_429, guard_no_dict, guard_redis_down, guard_pass_expired, cors)})
 
 if __name__ == "__main__":
     main(CASES)
