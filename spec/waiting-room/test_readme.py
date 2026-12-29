@@ -47,7 +47,9 @@ def kong(folder, *cmd, options=()):
 
 
 rows = {m[0].strip("`"): line for line in text.splitlines() if line.startswith("| `") for m in [re.findall(r"`[^`]+`", line)]}
-with tempfile.TemporaryDirectory(dir=pathlib.Path.home() / ".cache") as d:
+CACHE = pathlib.Path.home() / ".cache"      # below the home: Docker on a Mac sees it
+CACHE.mkdir(exist_ok=True)      # a new machine has none
+with tempfile.TemporaryDirectory(dir=CACHE) as d:
     d = pathlib.Path(d)
     d.chmod(0o755)
     (d / "dump.lua").write_text(DUMP)
