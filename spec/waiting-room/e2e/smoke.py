@@ -51,11 +51,11 @@ def names(n):
     return ["guest%d-%s" % (i, tag) for i in range(n)]
 
 
-def quiet_logs(rig, guests):
-    """T12.5: nothing of a guest and no secret in the logs of Kong, at level info."""
+def quiet_logs(rig, guests, admin=None):
+    """T12.5: nothing of a guest and no secret in the logs of Kong, at level info. admin: the node with the Admin API, if not each has it."""
     words = {rig.key, rig.password, rig.login, "eyJ"} | {g.name for g in guests} | {s for g in guests for s in g.secrets}
     for node in rig.nodes:
-        words |= {c["id"] for c in rig.ask(node, "GET", "/consumers", port=8001).body["data"]}
+        words |= {c["id"] for c in rig.ask(admin or node, "GET", "/consumers", port=8001).body["data"]}
         text = rig.logs(node)
         eq([w for w in words if w in text], [], "found in the log of " + node)
         # Lines of the cluster library about a slow Redis are no error of ours.

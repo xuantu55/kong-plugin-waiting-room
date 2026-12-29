@@ -50,7 +50,7 @@ function handler:init_worker()
   P = pass_check.new({ metrics = m })
   local new_id = id_maker()
   E = queue_endpoint.new({ metrics = m, new_id = new_id })
-  if process.type() ~= "worker" then return end
+  if process.type() ~= "worker" or kong.configuration.role == "control_plane" then return end   -- neither serves guests
   if kong.version_num < 3005000 then
     ngx.log(ngx.ERR, "waiting-room: no queue opens, this needs Kong 3.5 or later")  -- an older one never calls `configure`
     return

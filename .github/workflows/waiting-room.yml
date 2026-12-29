@@ -66,6 +66,8 @@ jobs:
       - run: node --test spec/waiting-room/e2e/client.test.mjs
       - run: python3 spec/waiting-room/test_readme.py
       - run: python3 spec/waiting-room/e2e/smoke.py
+      # With a database, and with a control plane.
+      - run: docker pull -q postgres:17 && python3 spec/waiting-room/e2e/modes.py
       - run: python3 spec/waiting-room/e2e/browser.py
       - run: python3 spec/waiting-room/e2e/alerts.py
       # The rocks of this plugin and of the guard, installed together.

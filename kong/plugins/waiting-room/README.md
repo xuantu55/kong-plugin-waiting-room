@@ -53,9 +53,11 @@ The plugin needs Kong 3.5 or later. An older Kong does not call the function tha
    a 50m; lua_shared_dict kong_waiting_room 32m
    ```
 
+   The plugin works with a declarative config, with a database, and in hybrid mode. In hybrid mode, install and enable it on the control plane and on every data plane. Only the data planes need the shared dict, Redis, and the environment variables that a config names as `{vault://env/...}`.
+
 3. Only Redis Cluster mode uses `kong-redis-cluster`. After a copy install, standalone and Sentinel mode work without it.
 
-Without the shared dict: each worker logs a warning when it starts, and every `queue_endpoint` answers 503 `unavailable` (a pass with `enforce: false`). `pass_check` still verifies passes.
+Without the shared dict, on any node but a control plane: each worker logs a warning when it starts, and every `queue_endpoint` answers 503 `unavailable` (a pass with `enforce: false`). `pass_check` still verifies passes.
 
 Shared dict size: a waiting user takes two 128-byte pieces, 256 bytes, on each node that gave the user a number. `32m` holds about 130,000 users. When it is full the queue goes on, but one user may get more than one number.
 

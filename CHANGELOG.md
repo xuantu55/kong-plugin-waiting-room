@@ -9,6 +9,8 @@ follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 - Works with Kong 3.5.0 to 3.8.0 as well. LuaRocks installs `lua-resty-jwt` for
   a Kong older than 3.8. A Kong older than 3.5 gets a line in the log that says
   why its queues do not open.
+- Tested with a database and in hybrid mode. A control plane no longer warns
+  that the shared dict is missing: it serves no queue and needs none.
 - The README has a Dockerfile for an image with the plugin. The way it told
   before, `--tree` with `--deps-mode=all`, replaced LuaRocks' list of what Kong
   has, so a later `luarocks install` in that image could install it again.
