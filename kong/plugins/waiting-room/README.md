@@ -19,7 +19,7 @@ The plugin needs Kong 3.5 or later. An older Kong does not call the function tha
 1. Install from a checkout:
 
    ```bash
-   luarocks make kong-plugin-waiting-room-2.0.0rc9-1.rockspec
+   luarocks make kong-plugin-waiting-room-2.0.0rc10-1.rockspec
    ```
 
    This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, for which LuaRocks needs `curl` or `wget`, and `lua-resty-jwt` 0.2.3 when Kong is older than 3.8, the first version that has it. Use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/waiting-room/`; it holds all the Lua code of the plugin. A Kong older than 3.8 then still needs `lua-resty-jwt`.
@@ -361,7 +361,7 @@ App rules:
 
 ## Metrics
 
-They need Kong's `prometheus` plugin. No user id is in a metric or a log line. Exported names are `kong_waiting_room_*` with label `queue` unless noted.
+They need Kong's `prometheus` plugin. When its shared dict `prometheus_metrics` is full (5 MB by default), a metric that is not in it yet stays away until there is room, as for every other plugin. No user id is in a metric or a log line. Exported names are `kong_waiting_room_*` with label `queue` unless noted.
 
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|
@@ -382,7 +382,7 @@ They need Kong's `prometheus` plugin. No user id is in a metric or a log line. E
 | `kong_waiting_room_rejected_total` | counter | `queue`, `reason`, `role` | Requests refused, by the `reason` of the answer and by the `role` that refused: `queue_endpoint` or `pass_check`. Only the second of two `POST`s that one user sends at the same moment has its own, `busy`: that is no failure |
 | `kong_waiting_room_would_reject_total` | counter | `queue`, `reason` | Requests allowed only because `enforce` is off |
 | `kong_waiting_room_dict_free_bytes` | gauge | (none) | Free bytes in `kong_waiting_room` |
-| `kong_waiting_room_build_info` | gauge | `version` | Always `1`. The version that the node has loaded, with its `-rc.N`: the Admin API of Kong leaves that out, and the files on the disk may already be newer |
+| `kong_waiting_room_build_info` | gauge | `version` | Always `1`. The version that the node has loaded, with its `-rc.N`: the Admin API of Kong leaves that out, and the files on the disk may already be newer. After a `kong reload` the version before is still there for up to 30 seconds |
 
 [`tools/alerts/waiting-room.rules.yml`](https://github.com/xuantu55/kong-plugin-waiting-room/blob/main/tools/alerts/waiting-room.rules.yml) has alert rules for Prometheus: a queue that stands still or is full, a node without Redis, new guests or passes that are refused, an API that lets nobody in, settings that differ, and recoveries that come too often. There is none for the free bytes: they also fall when old tickets wait to be cleaned up.
 

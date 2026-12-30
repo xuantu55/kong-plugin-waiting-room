@@ -151,15 +151,15 @@ def reload(tag):
             sh("docker", "exec", rig.id + "-k1", "env", "=".join(rig.path(which)), "kong", "reload", timeout=30)
             until("the other version", lambda: rig.runs("k1") == which, 30, 0.2)       # one question may take 30 s more
             time.sleep(6)           # the old workers go on for up to 5 s
-            told = {tuple(k for k in rig.metrics("k1") if k.startswith("build_info")) for _ in range(20)}       # each answer, by whichever worker
-            mine = {('build_info{version="%s"}' % rig.VERSION[which],)}
-            eq(told == mine or which == "old" and told == {()}, True, "the version, in the metrics, after the reload to the %s one: %s" % (which, told))   # rc.8 and older tell none
             cuts.append((start - 1, time.time()))       # a call that began before the reload may be cut too
             again.set()
             until("those who lost their ticket have it back", lambda: all(len(p.numbers) > 1 or p.error for p in waiting[-6:]), 20)
             rig.configure("k1", fast)
             # From here on this version alone answers, and nothing may fail. They all have a number of the version before.
             until("people come in", lambda: sum((p.admitted_at or 0) > cuts[-1][1] for p in waiting) >= 30, 60)
+            # A version is gone 30 s after its last worker. rc.9 has its own in the memory of the worker, and the ones before it tell none.
+            want = {tuple('build_info{version="%s"}' % rig.VERSION[which] for _ in range(which == "new" or not re.search(r"-rc\.[1-8]$", tag)))}
+            until("the metrics tell only the version that runs", lambda: {tuple(k for k in rig.metrics("k1") if k.startswith("build_info")) for _ in range(20)} == want, 40)
         return everybody(rig, crowd, watch, by, cuts)
 
 

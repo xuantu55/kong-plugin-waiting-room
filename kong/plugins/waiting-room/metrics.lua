@@ -27,8 +27,12 @@ local COUNTERS_WITH_REASON = {
   would_reject_total = { "Requests let through only because enforce is off", { "queue", "reason" } },
 }
 
+-- Seconds. Not in the memory of the worker, where Kong keeps kong_node_info: a plugin that serves the metrics from its own copy of the library sees only
+-- the dict. But the dict outlives a reload, so each version lives there only as long as a worker goes on telling it.
+local TELL, LIVES = 10, 30
+
 function M.new(get_prometheus, version)
-  return setmetatable({ get_prometheus = get_prometheus, version = version, metrics = nil, seen = {} }, M)
+  return setmetatable({ get_prometheus = get_prometheus, build_info = ('waiting_room_build_info{version="%s"}'):format(version), metrics = nil, seen = {} }, M)
 end
 
 -- "Not ready" is not remembered: prometheus may start later than this plugin.
@@ -40,11 +44,20 @@ function M:ready()
   for name, help in pairs(GAUGES) do m[name] = prometheus:gauge("waiting_room_" .. name, help, { "queue" }) end
   for name, help in pairs(COUNTERS) do m[name] = prometheus:counter("waiting_room_" .. name, help, { "queue" }) end
   for name, about in pairs(COUNTERS_WITH_REASON) do m[name] = prometheus:counter("waiting_room_" .. name, about[1], about[2]) end
-  -- In the memory of the worker, as Kong does it with kong_node_info: the dict of prometheus outlives a reload, and would go on telling the old version.
-  prometheus:gauge("waiting_room_build_info", "Always 1; the label says which version of the plugin this worker runs", { "version" }, prometheus.LOCAL_STORAGE)
-    :set(1, { self.version })
-  self.metrics = m
+  prometheus:gauge("waiting_room_build_info", "Always 1; the label says which version of the plugin this node runs", { "version" })
+  self.metrics, self.dict = m, prometheus.dict
+  self:tell_version()
   return m
+end
+
+-- Straight into the dict: a gauge has no lifetime. When the dict is full, the next time may find room.
+function M:tell_version()
+  if self:ready() then self.dict:safe_set(self.build_info, 1, LIVES) end
+end
+
+-- -> true, or nil and why the version will not be told for longer than LIVES.
+function M:start()
+  return ngx.timer.every(TELL, function(premature) if not premature then self:tell_version() end end)
 end
 
 -- Every worker needs this: a scrape may hit a worker that never calls push.

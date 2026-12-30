@@ -27,7 +27,7 @@ On a machine or image that has Kong, as a user that may write to its LuaRocks tr
 images), from a checkout of this repository:
 
 ```sh
-luarocks make kong-plugin-waiting-room-2.0.0rc9-1.rockspec
+luarocks make kong-plugin-waiting-room-2.0.0rc10-1.rockspec
 ```
 
 This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, and `lua-resty-jwt` 0.2.3 when Kong is

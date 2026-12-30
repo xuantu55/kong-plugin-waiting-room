@@ -12,7 +12,7 @@ local pass_check = require "kong.plugins.waiting-room.pass_check"
 local queue_endpoint = require "kong.plugins.waiting-room.queue_endpoint"
 
 local DICT, TOLD = "kong_waiting_room", 30
-local VERSION = "2.0.0-rc.9"
+local VERSION = "2.0.0-rc.10"
 local handler = { PRIORITY = 900, VERSION = VERSION }      -- Kong cuts the -rc.N off this field when it loads the plugin
 
 local built = queues.build(nil)
@@ -58,6 +58,8 @@ function handler:init_worker()
   local new_id = id_maker()
   E = queue_endpoint.new({ metrics = m, new_id = new_id })
   if process.type() ~= "worker" or kong.configuration.role == "control_plane" then return end   -- neither serves guests
+  local telling, why = m:start()
+  if not telling then ngx.log(ngx.WARN, "waiting-room: the timer of the version metric did not start: ", why) end
   if kong.version_num < 3005000 then
     ngx.log(ngx.ERR, "waiting-room: no queue opens, this needs Kong 3.5 or later")  -- an older one never calls `configure`
     return

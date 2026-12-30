@@ -15,6 +15,7 @@ local function spy(module, name, note)
 end
 spy(batch, "new_call", function(o) now.call_opts = o end)
 spy(batch, "new", function(o) now.batch_opts = o end)
+metrics.start = function() now.telling = now.telling + 1; if now.no_telling then return nil, "no telling today" end return true end
 spy(metrics, "new", function(o, version) now.get_prometheus, now.version = o, version end)
 spy(endpoint, "new", function(o) now.new_id = o.new_id end)
 spy(require(P .. "pass_check"), "new", function(o) now.door_opts = o end)
@@ -36,7 +37,7 @@ local function reply(o) o = o or {}; return { G, 1, o.serving or 10, o.tail or 0
 local function start(o)
   o = o or {}
   real.kong_waiting_room:flush_all(); real.kong_locks:flush_all()
-  now = { logs = {}, starts = 0, evals = 0, fresh = {}, process = o.process or "worker", no_timer = o.no_timer, eval = function() return reply() end }
+  now = { logs = {}, starts = 0, evals = 0, fresh = {}, process = o.process or "worker", no_timer = o.no_timer, no_telling = o.no_telling, telling = 0, eval = function() return reply() end }
   ngx.shared = { kong_locks = real.kong_locks, kong_waiting_room = not o.no_dict and real.kong_waiting_room or nil }
   _G.kong = {
     version_num = o.kong or 3005000,
@@ -78,6 +79,11 @@ end)
 
 it("T54 the metrics tell the whole version, also when Kong has cut off the -rc.N", function()
   start(); eq(now.version, now.full)
+end)
+it("T55 each worker that serves guests goes on telling its version, whatever else it cannot do", function()
+  for name, o in pairs({ plain = {}, no_dict = { no_dict = true }, old_kong = { kong = 3004002 }, data_plane = { role = "data_plane" } }) do start(o); eq(now.telling, 1, name) end
+  for name, o in pairs({ control_plane = { role = "control_plane" }, agent = { process = "privileged agent" } }) do start(o); eq(now.telling, 0, name) end
+  start({ no_telling = true }); eq({ now.starts, #now.logs }, { 1, 1 }, "the queue does not need it"); eq(now.logs[1]:find("no telling today", 1, true) ~= nil, true, now.logs[1])
 end)
 it("T12.1 without the dict: one warning, the queue answers 503, passes are still checked", function()
   local H = start({ no_dict = true })

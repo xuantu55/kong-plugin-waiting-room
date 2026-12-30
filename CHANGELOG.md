@@ -4,6 +4,13 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.0.0-rc.10] - 2026-12-31
+
+- Fixed: `kong_waiting_room_build_info` was missing where another plugin than the
+  `prometheus` of Kong serves the metrics, from its own copy of that library. It
+  is now kept where all other metrics of this plugin are. After a `kong reload`
+  the version before is still there for up to 30 seconds.
+
 ## [2.0.0-rc.9] - 2026-12-30
 
 - New metric `kong_waiting_room_build_info{version="..."}`: the version that each
@@ -123,6 +130,7 @@ The old design. Do not use it: when many people in a row take a place and
 leave, the queue can stand still for minutes, until their places expire. It
 gets no more fixes. Its files and its changelog are at the tag.
 
+[2.0.0-rc.10]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.10
 [2.0.0-rc.9]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.9
 [2.0.0-rc.8]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.8
 [2.0.0-rc.7]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.7
