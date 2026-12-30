@@ -1251,6 +1251,71 @@
      "calcs": []
     }
    }
+  },
+  {
+   "id": 19,
+   "type": "timeseries",
+   "title": "Nodes by version",
+   "description": "The version of the plugin that each node has loaded, for all queues. Two colors that stay: a node still runs the other one. Nodes with 2.0.0-rc.8 or older do not tell theirs, so they are missing here.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${datasource}"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 39,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${datasource}"
+     },
+     "expr": "count by (version) (max by (instance, version) (kong_waiting_room_build_info))",
+     "legendFormat": "{{version}}",
+     "range": true,
+     "instant": false
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "noValue": "nothing yet",
+     "color": {
+      "mode": "palette-classic"
+     },
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 1,
+      "fillOpacity": 40,
+      "showPoints": "never",
+      "spanNulls": false,
+      "axisSoftMax": 1,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    },
+    "legend": {
+     "showLegend": true,
+     "displayMode": "list",
+     "placement": "bottom",
+     "calcs": []
+    }
+   }
   }
  ]
 }

@@ -99,8 +99,8 @@ with tempfile.TemporaryDirectory(dir=CACHE) as d:
     # Metrics, with the prefix that prometheus shows.
     lua = (P / "metrics.lua").read_text()
     names = re.findall(r'^  (\w+) = (?:{ )?"', lua, re.M) + re.findall(r'"waiting_room_(\w+)"', lua)
-    if len(names) != 17:
-        bad.append(f"the test found {len(names)} metrics, want 17")
+    if len(names) != 18:
+        bad.append(f"the test found {len(names)} metrics, want 18")
     bad += [f"metric `kong_waiting_room_{n}` has no row in a table" for n in names if f"kong_waiting_room_{n}" not in rows]
 
     # Every reason that the plugin can answer with.

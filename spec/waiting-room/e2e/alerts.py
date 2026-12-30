@@ -353,6 +353,8 @@ def dashboard():
             eq({k: v < 5 for k, v in answer("Last answer from Redis", time=now).items()}, {"k1": True, "k2": True}, "age")
             eq({k: v > 1e6 for k, v in answer("Free memory in the shared dict", time=now).items()}, {"k1": True, "k2": True}, "free bytes")
             eq(answer("Recoveries in the last hour", time=now).keys(), {"recoveries"}, "recoveries")
+            version = re.search(r'VERSION = "([^"]+)"', (TOOLS.parent / "kong/plugins/waiting-room/handler.lua").read_text())[1]
+            eq(answer("Nodes by version", time=now), {version: 2}, "the version of both nodes")
             until("the settings are the same, 30 s after the last change", lambda: shown("Settings") == "the same", 120, 0.5)
             # A dry run of a queue that stands still again: whoever comes would have to wait.
             rig.configure("k1", config(False, 0, max_queue=240))

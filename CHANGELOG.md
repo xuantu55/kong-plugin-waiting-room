@@ -9,7 +9,7 @@ follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 - New metric `kong_waiting_room_build_info{version="..."}`: the version that each
   node has loaded, with its `-rc.N`. The Admin API of Kong leaves that part out,
   and after an update the files on the disk are newer than what runs, until Kong
-  reloads.
+  reloads. The Grafana dashboard counts the nodes by version.
 
 ## [2.0.0-rc.8] - 2026-12-30
 

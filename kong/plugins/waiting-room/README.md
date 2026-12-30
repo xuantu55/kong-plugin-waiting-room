@@ -386,7 +386,7 @@ They need Kong's `prometheus` plugin. No user id is in a metric or a log line. E
 
 [`tools/alerts/waiting-room.rules.yml`](https://github.com/xuantu55/kong-plugin-waiting-room/blob/main/tools/alerts/waiting-room.rules.yml) has alert rules for Prometheus: a queue that stands still or is full, a node without Redis, new guests or passes that are refused, an API that lets nobody in, settings that differ, and recoveries that come too often. There is none for the free bytes: they also fall when old tickets wait to be cleaned up.
 
-[`tools/grafana/waiting-room.json`](https://github.com/xuantu55/kong-plugin-waiting-room/blob/main/tools/grafana/waiting-room.json) is a dashboard for Grafana, tested with 11.6 and 12.3: how many people wait and for how long, how fast they come in, who is refused and why, and what a dry run would have done. Import it and choose your Prometheus.
+[`tools/grafana/waiting-room.json`](https://github.com/xuantu55/kong-plugin-waiting-room/blob/main/tools/grafana/waiting-room.json) is a dashboard for Grafana, tested with 11.6 and 12.3: how many people wait and for how long, how fast they come in, who is refused and why, what a dry run would have done, and how many nodes run each version. Import it and choose your Prometheus.
 
 ## When something fails
 
