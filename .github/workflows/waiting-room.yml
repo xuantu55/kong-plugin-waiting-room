@@ -60,6 +60,8 @@ jobs:
           repository: xuantu55/kong-plugin-backend-guard
           ref: v0.1.2
           path: guard
+      # Linux servers have this guard on, the machines of GitHub off. The case started_by_root_sticky needs it.
+      - run: sudo sysctl -w fs.protected_regular=2
       - run: docker pull -q "$KONG_IMAGE" && docker pull -q redis:7.2
       - run: python3 tools/test_release.py
       - run: python3 spec/waiting-room/e2e/test_client.py
@@ -123,6 +125,8 @@ jobs:
           repository: xuantu55/kong-plugin-backend-guard
           ref: v0.1.2
           path: guard
+      # Linux servers have this guard on, the machines of GitHub off. The case started_by_root_sticky needs it.
+      - run: sudo sysctl -w fs.protected_regular=2
       - run: docker pull -q "$KONG_IMAGE" && docker pull -q redis:7.2
       - run: python3 spec/waiting-room/test_rock.py
       - uses: actions/upload-artifact@v4
