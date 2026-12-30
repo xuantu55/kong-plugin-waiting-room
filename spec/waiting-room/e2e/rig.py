@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import pathlib
+import random
 import secrets
 import shutil
 import socket
@@ -26,6 +27,7 @@ import client  # noqa: E402  (the sample client that app teams read)
 KONG, REDIS = os.environ.get("KONG_IMAGE", "kong:3.9.1"), ("redis:" + os.environ.get("WR_REDIS", "7.2")).replace("redis:valkey", "valkey/valkey:")
 GUARD = "release/backend-guard-0.1.2"
 INSTALLED = bool(os.environ.get("WR_INSTALLED"))  # the plugins are in the image, as rocks: Kong sees no source (test_rock.py)
+PORTS = iter(random.sample(range(20000, 32000), 12000))     # below those that Linux and macOS give to connections that go out
 PASSWORD_REF, KEY_REF = "{vault://env/wr-redis-password}", "{vault://env/wr-key}"
 
 
@@ -46,6 +48,22 @@ def until(what, fn, timeout=30, every=0.1):
         if time.time() > end:
             raise RuntimeError("not in %s s: %s" % (timeout, what() if callable(what) else what))
         time.sleep(every)
+
+
+def free_port():
+    """A UDP socket on a port where no program of this machine listens with TCP. As long as it is open, no other rig takes that port for a
+    container, also while ours is stopped. Docker would pick a port without a look at a Mac, where it runs in a machine of its own. When a
+    program of the Mac holds that port, it answers in the place of Kong."""
+    for p in PORTS:
+        mine = socket.socket(type=socket.SOCK_DGRAM)
+        with socket.socket() as tcp:
+            try:
+                mine.bind(("127.0.0.1", p))
+                tcp.bind(("127.0.0.1", p))
+                return mine
+            except OSError:
+                mine.close()
+    raise RuntimeError("no free port")
 
 
 def claims(token):
@@ -83,7 +101,7 @@ class Rig:
         self.subnet = ["--subnet", subnet] if subnet else []
         self.id = "wre" + secrets.token_hex(4)
         self.dir = pathlib.Path.home() / ".cache/waiting-room-rig" / self.id
-        self.ports, self.nodes = {}, []
+        self.ports, self.held, self.nodes = {}, [], []
         # Known words, so that a case can look for them in the logs.
         self.key, self.password, self.login = ("key-" + secrets.token_hex(20), "redis-" + secrets.token_hex(10), "login-" + secrets.token_hex(16))
 
@@ -109,6 +127,8 @@ class Rig:
         if ids:
             sh("docker", "rm", "-fv", *ids, check=False)
         sh("docker", "network", "rm", self.id, check=False)
+        for mine in self.held:
+            mine.close()
         shutil.rmtree(self.dir / "src")
         if kind is None:
             shutil.rmtree(self.dir)
@@ -125,14 +145,11 @@ class Rig:
         for k, v in (env or {}).items():
             a += ["-e", "%s=%s" % (k, v)]
         for p in ports:
-            a += ["-p", "127.0.0.1::%d" % p]
+            mine = free_port()      # nodes start side by side
+            self.held.append(mine)
+            self.ports[name, p] = mine.getsockname()[1]         # it stays the same when the container starts again
+            a += ["-p", "127.0.0.1:%d:%d" % (self.ports[name, p], p)]
         sh(*a, image, *cmd)
-        self.find_ports(name, ports)
-
-    def find_ports(self, name, ports=(8000, 8001)):
-        """Again after a restart of the container: Docker may give other ones."""
-        for p in ports:
-            self.ports[name, p] = int(sh("docker", "port", self.id + "-" + name, str(p)).splitlines()[0].rsplit(":", 1)[1])
 
     def exec(self, name, *cmd, check=True):
         return sh("docker", "exec", self.id + "-" + name, *cmd, check=check)

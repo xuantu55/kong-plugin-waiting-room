@@ -4,6 +4,21 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.0.0-rc.8] - 2026-12-30
+
+- Fixed: the backend could see the pass of a guest. Kong reads
+  `X_Waiting_Room_Pass`, or any name with `_` in place of a `-`, as
+  `X-Waiting-Room-Pass`, but it does not remove such a name when it removes the
+  usual one. The plugin removes all 8 names now. Which passes are good has not
+  changed.
+- The README said that after a rise of `admit_rate` up to about 20% more people
+  than the new rate can come in during 10 s. It says now where they come from,
+  and what we measured.
+- Tested: about 1000 requests with damaged, unsigned and wrongly signed passes
+  and tickets, with `enforce` on and off. No answer was a 500. With it on, only
+  a pass signed for this guest and this queue got through; with it off, nobody
+  was refused.
+
 ## [2.0.0-rc.7] - 2026-12-30
 
 - Security: with `identity.source: header`, a guest could pose as another user.
@@ -101,6 +116,7 @@ The old design. Do not use it: when many people in a row take a place and
 leave, the queue can stand still for minutes, until their places expire. It
 gets no more fixes. Its files and its changelog are at the tag.
 
+[2.0.0-rc.8]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.8
 [2.0.0-rc.7]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.7
 [2.0.0-rc.6]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.6
 [2.0.0-rc.5]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.5

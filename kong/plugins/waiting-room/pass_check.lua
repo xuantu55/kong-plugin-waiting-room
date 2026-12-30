@@ -6,11 +6,22 @@ local response = require "kong.plugins.waiting-room.response"
 local M = {}
 M.__index = M
 local PASS = "X-Waiting-Room-Pass"
+-- nginx and Kong take "_" for "-" when a header is read, but not when it is cleared. So all 8 are cleared, without a look at what came.
+local SPELLED = {}
+for _, a in ipairs({ "-", "_" }) do
+  for _, b in ipairs({ "-", "_" }) do
+    for _, c in ipairs({ "-", "_" }) do SPELLED[#SPELLED + 1] = "X" .. a .. "Waiting" .. b .. "Room" .. c .. "Pass" end
+  end
+end
 local REASON = { invalid = "pass_invalid", expired = "pass_expired" }
 
 -- One object serves every plugin of the node: only the functions passed in are kept, never a request or a config.
 function M.new(o)
   return setmetatable({ metrics = o.metrics, now = o.now or ngx.now, random = o.random or math.random }, M)
+end
+
+local function clear(kong)
+  for _, name in ipairs(SPELLED) do kong.service.request.clear_header(name) end
 end
 
 -- -> nil (good pass) | reason of the refusal
@@ -28,7 +39,7 @@ function M:handle(conf, kong)
   -- The backend must never see the pass, and Kong cannot read it again once it is cleared: read, clear, then anything else.
   -- Each in a pcall of its own: a read that fails must not keep the header, and with enforce off nothing here blocks a guest.
   local read, jwt = pcall(kong.request.get_header, PASS)
-  local cleared, why = pcall(kong.service.request.clear_header, PASS)
+  local cleared, why = pcall(clear, kong)
   local ok, code, body, headers = pcall(function()
     if not read then error(jwt, 0) elseif not cleared then error(why, 0) end
     if jwt == "" then jwt = nil end

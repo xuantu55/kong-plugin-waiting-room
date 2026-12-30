@@ -21,15 +21,20 @@ class Serving:
     """Reads `serving` in Redis all the time -> the speed of the queue between two moments."""
 
     def __init__(self, rig):
-        self.rig, self.on, self.seen, self.key = rig, True, [], rig.queue_keys()[0]
+        self.rig, self.on, self.seen, self.asked, self.key = rig, True, [], [], rig.queue_keys()[0]
+        self.look()
         self.thread = threading.Thread(target=self.read, daemon=True)
         self.thread.start()
 
+    def look(self):
+        a = time.time()
+        v = self.rig.cli("redis", "hmget", self.key, "serving", "tail", password=self.rig.password).split()
+        self.seen.append(((a + time.time()) / 2, *map(float, v)))
+        self.asked.append(a)
+
     def read(self):
         while self.on:
-            a = time.time()
-            v = self.rig.cli("redis", "hmget", self.key, "serving", "tail", password=self.rig.password).split()
-            self.seen.append(((a + time.time()) / 2, *map(float, v)))
+            self.look()
             time.sleep(0.2)
 
     def speed(self, since, until):
@@ -37,9 +42,14 @@ class Serving:
         eq(len(part) > 1 and part[-1][0] - part[0][0] > 0.6 * (until - since), True, "enough readings in %.1f s: %d (is this machine too slow?)" % (until - since, len(part)))
         return (part[-1][1] - part[0][1]) / (part[-1][0] - part[0][0])
 
+    def not_yet(self, n):
+        """-> the last moment when this number was surely not called yet: Redis was asked after it, and said so."""
+        return max((a for a, x in zip(self.asked, self.seen) if x[1] < n), default=self.asked[0])
+
     def end(self):
         self.on = False
         self.thread.join(10)
+        self.look()
 
 
 def one_number(people):
@@ -87,13 +97,27 @@ def rate():
         speeds = [serving.speed(a, b) for a, b in ((slow - 6, slow), (mixed, both), (fast + 1, fall), (back + 1, last))]
         eq([0.9 < got / want < 1.1 for got, want in zip((speeds[0], *speeds[2:]), (5, 20, 5))], [True] * 3, "people a second at 5, 20 and 5: %s" % speeds)
         eq(5 < speeds[1] < 20, True, "people a second while one node has 5 and one 20: %.1f" % speeds[1])
-        # Who waited for long asks once in 8 s, so some hear late that it goes faster now, and come in with those after them.
+        # Nobody comes in before their number is called, and nobody later than they were told to ask again: 8.5 s at most.
+        gap = max(b - a for a, b in zip(serving.asked, serving.asked[1:]))
+        eq(gap < 2, True, "seconds between two readings of Redis (is this machine too slow?): %.1f" % gap)
+        # Who is let in at once never sees a number. Those are the numbers that nobody else holds, here in the order in which the people came in.
+        came = {p.numbers[-1].n: p.admitted_at for p in crowd.people if p.numbers}
+        at_once = sorted(p.admitted_at for p in crowd.people if not p.numbers)
+        before, (_, called, after) = int(serving.seen[0][2]), serving.seen[-1]
+        others = sorted(set(range(before + 1, int(after) + 1)) - set(came))
+        eq((int(after) - before, len(others)), (800, len(at_once)), "numbers given out, and those that no ticket shows")
+        came.update(zip(others, at_once))
+        eq([n for n in came if n > called][:5], [], "numbers that came in and were never called")
+        waited = {n: at - serving.not_yet(n) for n, at in came.items()}
+        eq([x for x in waited.items() if x[1] < 0][:5], [], "numbers that came in before they were called, seconds")
+        eq([x for x in waited.items() if x[1] > 8.5 + 3][:5], [], "numbers that came in too long after they were called, seconds")
+        # So after a rise some hear late that it goes faster now, and come in with those after them, once.
         times = [p.admitted_at for p in crowd.people]
         most = lambda since, until: max(sum(a <= t < a + 10 for t in times) for a in [since + i * 0.5 for i in range(int((until - 10 - since) * 2) + 1)])
         up, down = most(mixed, fall), most(back + 1, last + 0.5)
-        eq((up <= 200 * 1.25, down <= 50 * 1.25), (True, True), "the most people in 10 s after a rise to 20, and after the fall to 5: %d, %d" % (up, down))
-        return "%s people a second at 5, 5 and 20, 20, 5; at most %d in 10 s after the rise, %d after the fall; 800 people, one number each" % (
-            ", ".join("%.1f" % s for s in speeds), up, down)
+        eq((up <= 200 * 1.4, down <= 50 * 1.25), (True, True), "the most people in 10 s after a rise to 20, and after the fall to 5: %d, %d" % (up, down))
+        return "%s people a second at 5, 5 and 20, 20, 5; at most %d in 10 s after the rise, %d after the fall; 800 people, one number each, at most %.1f s after it was called; %d let in at once" % (
+            ", ".join("%.1f" % s for s in speeds), up, down, max(waited.values()), len(at_once))
 
 
 def numbers(rig, prefix, n):

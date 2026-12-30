@@ -1,14 +1,19 @@
 """T12: the plugin in a real Kong, from the login to the API. usage: [KONG_IMAGE=kong:3.9.5] [WR_REDIS=8] smoke.py [case ...]"""
+import base64
 import collections
 import copy
 import functools
+import hashlib
+import hmac
+import http.client
+import itertools
 import json
 import re
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from rig import ROOT, Rig, claims, client, eq, main, until
+from rig import ROOT, Answer, Rig, claims, client, eq, jwt, main, until
 
 TICKET, PASS = "X-Waiting-Room-Ticket", "X-Waiting-Room-Pass"
 PROMETHEUS = {"name": "prometheus"}
@@ -94,7 +99,11 @@ def flow(kind, auth):
             eq(g.send("POST", "/queue").status, 200, "POST of the crowd")
         r = alice.call("POST", "/api/orders", b"{}")
         eq((r.status, r.body["from"], r.body["method"]), (200, "backend", "POST"), "the API")
-        eq([h for h in r.body["headers"] if h.startswith("x-waiting-room")], [], "what the backend may not see")
+        # nginx takes "_" for "-" in the name of a header, so each of these is a pass.
+        for name in ["X" + "".join(x) for x in itertools.product(("-Waiting", "_Waiting"), ("-Room", "_Room"), ("-Pass", "_Pass"))]:
+            for headers in ({name: alice.pass_token}, {name: alice.pass_token, PASS: alice.pass_token}):
+                r = rig.ask(nodes[0], "GET", "/api", {**alice.login(), **headers})
+                eq((r.status, [h for h in r.body["headers"] if "waiting" in h.lower()]), (200, []), "what the backend may not see, sent as %s" % list(headers))
         eq((alice.count("POST"), len(alice.sent) - alice.count("POST") - alice.count("GET")), (1, 1), "one number, one call of the API")
         shown = [e["position"] for e in alice.events if e["type"] == "waiting"]
         eq(len(shown) >= 2 and shown == sorted(shown, reverse=True), True, "positions %s" % shown)
@@ -247,6 +256,135 @@ def header_name():
         for login in ("bob", None):
             r = ask("GET", "/api", login, {PASS: got, "X_User_Id": "alice"})
             eq(r.status in (401, 403), True, "the pass of alice in the hands of %s: %s" % (login, r.raw))
+
+
+def part(b):
+    return base64.urlsafe_b64encode(b if isinstance(b, bytes) else json.dumps(b).encode()).decode().rstrip("=")
+
+
+def signed(key, head, body):
+    text = part(head) + "." + part(body)
+    return text + "." + part(hmac.new(key.encode(), text.encode(), hashlib.sha256).digest())
+
+
+def bad_tokens(good, key):
+    """What may come in the place of `good`. key: signs some of it, which no guest can do; the plugin must stand that too, and may take it."""
+    head, body, end = good.split(".")
+    h, b = json.loads(base64.urlsafe_b64decode(head + "==")), claims(good)
+    yield from ("", " ", ".", "..", "...", "a", "a.b", "a.b.c", "null", "[]", "Bearer " + good, good + "." + end, good + ".", good + " x", good + "," + good, good * 2,
+                "." + body + "." + end, head + ".." + end, head + "." + body + ".", head + "." + body, "%00", "\xff\xfe.\x80.\xe9", "a" * 6000, "." * 6000, "=" * 99)
+    yield from (good[:n] for n in range(1, len(good), 17))
+    for i in range(0, len(good), 5):                                     # another letter here and there
+        yield good[:i] + ("A" if good[i] != "A" else "B") + good[i + 1:]
+    deep = b"[" * 3000
+    odd = [b"", b"null", b"1", b'"x"', b"[]", b"{}", b"{", b"\xff\x00", b"1e999", deep, b'{"alg":' + deep]
+    for x in odd:
+        yield part(x) + "." + body + "." + end
+        yield head + "." + part(x) + "." + end
+        yield signed(key, h, x)
+        yield signed(key, x, b)
+    for more in ({"alg": "none"}, {"alg": "None"}, {"alg": "HS512"}, {"alg": "RS256"}, {"alg": ["HS256"]}, {"alg": None}, {"alg": {}}, {"enc": "A128CBC-HS256"}, {"enc": 1},
+                 {"alg": "dir", "enc": "A256GCM"}, {"kid": None}, {"kid": 1}, {"kid": ["k1"]}, {"kid": "k2"}, {"kid": "k1\0"}):
+        yield part({**h, **more}) + "." + body + "."
+        yield signed(key, {**h, **more}, b)
+    for more in ({"x5u": "http://backend:9000/"}, {"x5c": ["x"]}, {"jwk": {"kty": "oct", "k": ""}}):
+        yield signed("", {**h, **more}, b)
+    for wrong in ("", "secret", "k1", key[:-1]):
+        for kid in ("k1", "k2", None):
+            yield signed(wrong, {**h, "kid": kid}, b)
+    for name in b:                                                       # each claim of another type
+        for v in (None, "", "x", -1, 0, 1.5, 1e15, 1e300, True, [], {}, [b[name]]):
+            if v != b[name]:
+                yield signed(key, h, {**b, name: v})
+
+
+def hostile(enforce):
+    """T47: whatever a guest sends: no 500, no way in without a pass, no error in the log. And with enforce off nobody is refused."""
+    with Rig() as rig:
+        rate = 50 if enforce else 0.5                                    # in the dry run, slow enough that most would wait
+        rig.kong("k1", rig.config(rig.redis(), queue={"enforce": enforce, "admit_rate": rate}, door={"enforce": enforce}, everywhere=[PROMETHEUS]))
+        each_open(rig)
+        login = {"Authorization": rig.bearer("alice")}
+
+        def ask(method, path, headers=(), body=None):
+            c = http.client.HTTPConnection("127.0.0.1", rig.ports["k1", 8000], timeout=20)
+            try:
+                c.putrequest(method, path)
+                for k, v in list(headers) + ([("Content-Length", str(len(body)))] if body is not None else []):
+                    c.putheader(k, v.encode("latin-1"))
+                c.endheaders(body)
+                r = c.getresponse()
+                return Answer(r.status, r.headers, r.read())
+            finally:
+                c.close()
+        me = list(login.items())
+
+        def let_in(r):
+            return r.status == 200 and bool(r.body.get("pass"))
+        first = ask("POST", "/queue", me)
+        eq(first.status == 200 if enforce else let_in(first), True, "a number: %s" % first.raw)
+        if enforce:
+            until("alice is in", lambda: ask("POST", "/queue", me).body.get("pass"), 15, 0.2)
+        again = ask("POST", "/queue", me)
+        eq(let_in(again), True, "a pass for alice: %s" % again.raw)
+        good = again.body["pass"]
+        eq(ask("GET", "/api", me + [(PASS, good)]).status, 200, "the good pass")
+        gen = rig.cli("redis", "hget", rig.queue_keys()[0], "gen", password=rig.password).strip()
+        ticket = signed(rig.key, {"typ": "JWT", "alg": "HS256", "kid": "k1"}, {
+            "typ": "wr-ticket", "q": "loan", "sub": claims(good)["sub"], "g": gen, "n": 1, "iat": int(time.time()), "exp": int(time.time()) + 600})
+        eq(let_in(ask("GET", "/queue", me + [(TICKET, ticket)])), True, "the good ticket, which is of the one with the first number")
+        if enforce:
+            for path, name, value, want in (("/api", PASS, good, (403, "pass_invalid")), ("/queue", TICKET, ticket, (400, "ticket_invalid"))):
+                r = ask("GET", path, [("Authorization", rig.bearer("bob")), (name, value)])
+                eq((r.status, r.body.get("reason")), want, "what is of alice, in the hands of bob: %s" % r.raw)
+        sent, mine = [], claims(good)["sub"]
+
+        def may_pass(value, path):
+            """Signed with our key, bit for bit, and it says that it is for alice, for this queue and for this use."""
+            text, _, end = value.strip().rpartition(".")
+            if not re.fullmatch("[A-Za-z0-9_-]{43}", end) or base64.urlsafe_b64decode(end + "=") != hmac.new(rig.key.encode(), text.encode(), hashlib.sha256).digest():
+                return False
+            c = claims(value)
+            return (c["typ"], c["q"], c["sub"]) == ("wr-pass" if path == "/api" else "wr-ticket", "loan", mine)
+
+        def knock(way, name, value, path, headers):
+            r = ask("GET", path, me + headers)
+            fine = (r.status == 200 if path == "/api" else let_in(r)) if not enforce else 400 <= r.status < 500 or r.status == 200 and may_pass(value, path)
+            sent.append((r.status, r.body.get("reason")))
+            return None if fine else "%s %s %r: %d %s" % (way, name, value[:300], r.status, r.raw[:120])
+        jobs = []
+        for bad in dict.fromkeys([good, ticket, *bad_tokens(good, rig.key), *bad_tokens(ticket, rig.key)]):      # each as a pass and as a ticket
+            jobs.append(("one", PASS, bad, "/api", [(PASS, bad)]))
+            jobs.append(("one", TICKET, bad, "/queue", [(TICKET, bad)]))
+        for bad in ("", "a.b.c", good[:-9]):
+            jobs.append(("two", PASS, bad, "/api", [(PASS, bad), (PASS, bad)]))
+            jobs.append(("two", TICKET, bad, "/queue", [(TICKET, bad), (TICKET, bad)]))
+            jobs.append(("_", PASS, bad, "/api", [(PASS.replace("-", "_"), bad)]))
+            jobs.append(("_", TICKET, bad, "/queue", [(TICKET.replace("-", "_"), bad)]))
+        with ThreadPoolExecutor(8) as pool:
+            eq([x for x in pool.map(lambda j: knock(*j), jobs) if x][:5], [], "answers that should not be")
+            # Who logs in decides about sub, not we: what it is must not matter.
+            somebody = [" ", "a", "a\0", "a\0b", "\u00e9", "\U0001f600", "x" * 5000, "1", "{}", "null", "%s", "\r\n", 1, 0, -1, 2 ** 53 - 1]
+            nobody = ["", 1.5, 2 ** 53, 1e300, True, None, [], {}, ["a"], {"a": 1}]
+            subs = somebody + nobody
+            got = list(pool.map(lambda v: ask("POST", "/queue", [("Authorization", "Bearer " + jwt("app", rig.login, sub=v))]), subs))
+            want = [200] * len(somebody) + [401] * len(nobody)
+            eq([(v, r.status, r.raw[:120]) for v, r, w in zip(subs, got, want) if r.status != w], [], "a login with this sub")
+            ids = [claims(r.body.get("ticket") or r.body["pass"])["sub"] for r in got if r.status == 200]
+            eq(len(set(ids)), len(ids), "each sub another guest")
+            for method in ("HEAD", "PUT", "DELETE", "PATCH", "OPTIONS", "FOO"):
+                r = ask(method, "/queue", me)
+                eq((r.status, r.headers.get("Allow")), (405, "GET, POST"), method)
+            for body in (b"", b"{", b"\0" * 9, b"x" * 300000):
+                eq(let_in(ask("POST", "/queue", me, body)), True, "a pass for alice, who sends %d bytes" % len(body))
+            eq(enforce or [v for v, r in zip(subs, got) if r.status == 200 and not let_in(r)], enforce or [], "a dry run that lets somebody wait")
+        eq(ask("GET", "/api", me + [(PASS, good)]).status, 200, "the good pass at the end")
+        time.sleep(1)
+        eq([k for k in rig.metrics("k1") if "error" in k], [], "what the plugin could not do")
+        text = rig.logs("k1")
+        eq([x for x in text.splitlines() if "[error]" in x or "exited on signal" in x or "let through" in x][:3], [], "errors in the log")
+        quiet_logs(rig, [])
+        return "%d requests: %s" % (len(sent), dict(collections.Counter(sent).most_common()))
 
 
 def started_by_root(owner, mode):
@@ -628,6 +766,7 @@ CASES = {"%s_%s" % (kind, auth): functools.partial(flow, kind, {"jwt": "jwt", "k
 CASES.update({"chain_" + kind: functools.partial(chain, kind, auth) for kind, auth in (("standalone", "jwt"), ("sentinel", "jwt"), ("cluster", "key-auth"))})
 CASES.update({"acl_" + kind: functools.partial(acl, kind) for kind in ("standalone", "sentinel", "cluster")})
 CASES.update({"tls_" + kind: functools.partial(tls, kind) for kind in ("standalone", "sentinel", "cluster")})
+CASES.update({"hostile_" + name: functools.partial(hostile, on) for name, on in (("on", True), ("off", False))})
 CASES.update({"started_by_root_" + name: functools.partial(started_by_root, *how) for name, how in (("own", ("root", "755")), ("sticky", ("kong", "1777")))})
 CASES.update({f.__name__: f for f in (header_name, no_dict, other_429, guard_no_dict, guard_redis_down, guard_pass_expired, cors, many)})
 

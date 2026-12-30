@@ -258,8 +258,6 @@ def total_loss():
         sh("docker", "kill", *boxes)
         sh("docker", "start", *boxes)
         for n in nodes:
-            rig.find_ports(n)
-        for n in nodes:
             def up():
                 try:
                     return rig.ask(n, "GET", "/status", port=8001).status == 200

@@ -19,7 +19,7 @@ The plugin needs Kong 3.5 or later. An older Kong does not call the function tha
 1. Install from a checkout:
 
    ```bash
-   luarocks make kong-plugin-waiting-room-2.0.0rc7-1.rockspec
+   luarocks make kong-plugin-waiting-room-2.0.0rc8-1.rockspec
    ```
 
    This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, for which LuaRocks needs `curl` or `wget`, and `lua-resty-jwt` 0.2.3 when Kong is older than 3.8, the first version that has it. Use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/waiting-room/`; it holds all the Lua code of the plugin. A Kong older than 3.8 then still needs `lua-resty-jwt`.
@@ -270,7 +270,7 @@ You can change the settings while people wait. Give every node the same ones. Af
 
 | Setting | What it means for people who wait |
 |---------|-----------------------------------|
-| `admit_rate` | They keep their place, and the queue goes at the new rate at once. After a rise, up to about 20% more than the new rate can come in during 10 s, once: people with a long wait ask only every 8 s, so some hear late that it is their turn. |
+| `admit_rate` | They keep their place, and the queue goes at the new rate at once. People with a long wait ask only every 7 to 8.5 s, so after a rise those called in the last 8.5 s can come in together, once: in our test, from 5 to 20 a second, 220 to 245 people in 10 s instead of 200. |
 | `max_queue` | They keep their place, even when more people wait than the new value allows. New guests get `queue_full` until there is room. |
 | `claim_window` | Shorter: a turn that has been open for longer than the new time is lost (`ticket_expired`). While nodes differ, the shorter time holds. Longer: a turn that is still open stays open for the new time, a lost one does not come back. Appointments stay as they are. |
 | `ticket_ttl`, `pass_ttl` | Nothing. The new value is for tickets and passes given from now on. |

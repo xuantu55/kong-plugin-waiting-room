@@ -50,7 +50,6 @@ class Modes(Rig):
         """A restart, without a request that is cut."""
         self.quit(name)
         self.start(name)
-        self.find_ports(name)
         self.nodes.append(name)
         self.answers(name)
 

@@ -3,6 +3,7 @@
 Every time in the rules is 30 times shorter here, and Prometheus reads the nodes once a second. It is the `prometheus` of this
 machine, or the image of the same version. A case is quiet first, then something breaks, then exactly the alerts for it come.
 """
+import collections
 import contextlib
 import itertools
 import json
@@ -16,8 +17,9 @@ import time
 import urllib.parse
 import urllib.request
 
+from concurrent.futures import ThreadPoolExecutor
 from claims import PROMETHEUS, open_queue
-from rig import Rig, eq, main, until
+from rig import Rig, claims, eq, main, until
 
 TOOLS = pathlib.Path(__file__).resolve().parents[3] / "tools"
 RULES, BOARD = TOOLS / "alerts/waiting-room.rules.yml", TOOLS / "grafana/waiting-room.json"
@@ -210,7 +212,11 @@ def flapping():
 
 
 def dashboard():
-    """Each question of the dashboard has an answer, and the right one: people who wait, then a dry run, then no Redis."""
+    """Each question of the dashboard has an answer, and the right one: people who wait, then a dry run, then no Redis.
+    What is counted must be what this case has seen, to the last one: the totals are compared while nobody asks anything, so no speed matters.
+    The queue stands still (admit_rate 0) while it is filled: every guest who comes makes it longer, however slow this machine is.
+    Limits of time are only for what would never come. What passes by, a recovery, is looked up afterwards. A guest is late from 10 to 30 s after the
+    call: that alone needs answers within 5 s, as each question to Prometheus here does."""
     board = json.loads(BOARD.read_text())
     panels = {p["title"]: p for p in board["panels"] if p["type"] != "row"}
     eq(len(panels), sum(p["type"] != "row" for p in board["panels"]), "titles, each used once")
@@ -218,77 +224,161 @@ def dashboard():
     metrics = set(re.findall(r"kong_waiting_room_(\w+)", " ".join(questions.values())))
     readme = set(re.findall(r"^\| `kong_waiting_room_(\w+)`", (TOOLS.parent / "kong/plugins/waiting-room/README.md").read_text(), re.M))
     eq((metrics - readme, readme - metrics), (set(), {"tail"}), "metrics that only the dashboard, or only the README has")     # tail is in "waiting"
+    # Everything that is counted is asked for in one form, a sum of rates. Without the rate it is the sum of the counters themselves.
+    form = re.compile(r'(sum by \([a-z, ]+\)) \(rate\((kong_waiting_room_\w+_total\{queue="\$queue"\})\[\$__rate_interval\]\)\)')
+    counters = {k: "%s (%s)" % m.groups() for k, m in ((k, form.fullmatch(expr)) for k, expr in questions.items()) if m}
+    eq({k[0] for k, expr in questions.items() if "_total" in expr and k not in counters}, {"Recoveries in the last hour"}, "questions about counters in another form")
     with Rig() as rig:
         redis = rig.redis()
-        config = lambda enforce, **q: rig.config(redis, queue={"admit_rate": 5, "enforce": enforce, **q}, door={"enforce": enforce}, everywhere=[PROMETHEUS])
+        config = lambda enforce, rate=2, **q: rig.config(redis, queue={"admit_rate": rate, "enforce": enforce, **q}, door={"enforce": enforce}, everywhere=[PROMETHEUS])
         for node in ("k1", "k2"):
-            rig.kong(node, config(True, max_queue=120))
+            rig.kong(node, config(True, max_queue=240))
         open_queue(rig, ["k1", "k2"])
         with watch(rig, ["k1", "k2"]) as alerts:
-            def answer(title, legend=None):
-                """-> {labels in the legend: value} for a question of the board, as Grafana sends it."""
-                out = {}
-                for (t, l), expr in questions.items():
-                    if t == title and legend in (None, l):
-                        expr = expr.replace("$queue", "loan").replace("$__rate_interval", "10s")
-                        eq("$" in expr, False, "a variable that nobody fills: " + expr)
-                        for x in alerts.ask("query?" + urllib.parse.urlencode({"query": expr}))["result"]:
-                            out[re.sub(r"{{(\w+)}}", lambda m: x["metric"][m[1]], l)] = float(x["value"][1])
-                return out
+            def values(expr, legend, **at):
+                """-> {labels in the legend: value} for a question, as Grafana sends it. time=...: as it was then."""
+                expr = expr.replace("$queue", "loan").replace("$__rate_interval", "10s")
+                eq("$" in expr, False, "a variable that nobody fills: " + expr)
+                return {re.sub(r"{{(\w+)}}", lambda m: x["metric"][m[1]], legend): float(x["value"][1])
+                        for x in alerts.ask("query?" + urllib.parse.urlencode({"query": expr, **at}))["result"]}
 
-            def shown(title):
+            def answer(title, **at):
+                return {k: v for (t, legend), expr in questions.items() if t == title for k, v in values(expr, legend, **at).items()}
+
+            def shown(title, **at):
                 """The words of a tile that shows a state."""
-                (value,) = answer(title).values()
+                (value,) = answer(title, **at).values()
                 return next(o["text"] for m in panels[title]["fieldConfig"]["defaults"]["mappings"] for k, o in m["options"].items() if float(k) == value)
+
+            seen, moments = [], []      # (title, label) of everything that must be counted, by the answers that came; how many at each agree()
+            saw = lambda *what: seen.append(what)
+
+            def take(node, dry=False):
+                """A new guest -> login, answer"""
+                login, r = guest(rig, node)
+                if dry:
+                    eq("pass" in r.body, True, "a new guest in the dry run is let in: %s" % r.body)
+                if r.body.get("reason"):
+                    saw("Refused, per second", "queue_endpoint " + r.body["reason"])
+                    return login, r.body
+                saw("Speed, per second", "numbers given out")
+                if r.body.get("pass"):
+                    saw("Speed, per second", "passes given out")
+                if dry:
+                    saw("Dry run, per second", "guests let in at once")
+                return login, r.body
+
+            def turn(login, ticket):
+                """One who waits asks on the other node -> answer"""
+                body = rig.ask("k2", "GET", "/queue", {**login, "X-Waiting-Room-Ticket": ticket}).body
+                if body.get("pass"):
+                    saw("Speed, per second", "passes given out")
+                elif body.get("reason"):
+                    saw("Refused, per second", "queue_endpoint " + body["reason"])
+                    if body["reason"] == "ticket_expired":
+                        saw("Late and lost turns, per second", "lost")
+                elif body["position"] == 0:
+                    saw("Late and lost turns, per second", "late")
+                return body
+
+            def call(node, login, token=None, dry=False):
+                """The API: with a pass it lets the guest in, without one only in a dry run."""
+                r = rig.ask(node, "GET", "/api", {**login, **({"X-Waiting-Room-Pass": token} if token else {})})
+                if token or dry:
+                    eq(r.status, 200, "a call %s" % ("with a pass" if token else "in the dry run"))
+                    saw(*("Calls let in with a pass, per second", "calls") if token else ("Dry run, per second", "pass_missing"))
+                else:
+                    eq((r.status, r.body.get("reason")), (403, "pass_missing"), "a call without a pass")
+                    saw("Refused, per second", "pass_check pass_missing")
+
+            def agree(when):
+                """The board has counted what this case has seen, and nothing else."""
+                want, last = dict(collections.Counter(seen)), [None]
+
+                def same():
+                    last[0] = {(k[0], label): v for k, expr in counters.items() for label, v in values(expr, k[1]).items() if v}
+                    return last[0] == want
+                until(lambda: "%s: the board counts %s, and there were %s" % (when, last[0], want), same, 120, 0.5)
+                moments.append(want)
+
+            def come_in(login, body):
+                """Asks until it is their turn -> the pass"""
+                got = [body]
+                until("the pass of the next one", lambda: got[-1].get("pass") or got.append(turn(login, body["ticket"])), 60, 0.3)
+                return got[-1]["pass"]
             queue = board["templating"]["list"][1]["query"]["query"]
             eq(alerts.ask("label/queue/values?match[]=" + re.match(r"label_values\((\w+), queue\)$", queue)[1]), ["loan"], "the list of queues")
-            seen = [guest(rig, "k1") for _ in range(170)]
-            tickets = [(login, r.body["ticket"]) for login, r in seen if r.body.get("ticket")]
-            passes = [(login, r.body["pass"]) for login, r in seen if r.body.get("pass")]
-            eq((len(tickets) >= 100, len(passes) >= 1), (True, True), "tickets, passes: %d, %d" % (len(tickets), len(passes)))
 
-            def visit(ask=itertools.cycle(tickets)):
-                rig.ask("k1", "GET", "/api", {**passes[0][0], "X-Waiting-Room-Pass": passes[0][1]})
-                rig.ask("k2", "GET", "/api", passes[0][0])
-                guest(rig, "k2")
-                login, ticket = next(ask)
-                rig.ask("k2", "GET", "/queue", {**login, "X-Waiting-Room-Ticket": ticket})
-            end = time.time() + 12
-            while time.time() < end:
-                visit()
-                time.sleep(0.1)
-            waiting = rig.metrics("k1")['waiting{queue="loan"}']
-            shows = [*answer("Waiting now").values(), *answer("People who wait").values()]
-            eq([abs(x - waiting) <= 15 for x in shows], [True, True], "people who wait: %s, %d" % (shows, waiting))
-            speed = answer("Speed, per second")
-            eq((4 < speed["turns"] < 6, speed["numbers given out"] > 0, speed["passes given out"] > 0), (True, True, True), "speeds: %s" % speed)
-            (wait,) = answer("Wait for a newcomer").values()
-            eq(waiting / 5 * 0.6 < wait < waiting / 5 * 1.6, True, "seconds for a newcomer: %.0f, with %d people at 5 a second" % (wait, waiting))
-            eq((shown("Mode"), shown("Redis"), shown("Settings"), answer("Nodes")), ("people wait", "OK", "the same", {"Nodes": 2}), "the tiles")
-            refused = answer("Refused, per second")
-            eq({"queue_endpoint queue_full", "pass_check pass_missing"} <= set(refused), True, "what is refused: %s" % refused)
-            eq(answer("Calls let in with a pass, per second")["calls"] > 3, True, "calls with a pass")
-            eq({k: v < 5 for k, v in answer("Last answer from Redis").items()}, {"k1": True, "k2": True}, "age")
-            eq({k: v > 1e6 for k, v in answer("Free memory in the shared dict").items()}, {"k1": True, "k2": True}, "free bytes")
-            eq(answer("Recoveries in the last hour").keys(), {"recoveries"}, "recoveries")
-            # Turns that are open for 10 s give an appointment, those of 30 s are lost.
-            turns = lambda: answer("Late and lost turns, per second")
-            until("late and lost turns", lambda: visit() or min(turns().get(x, 0) for x in ("late", "lost")) > 0, 60, 0.1)
+            first, body = take("k1")
+            token = come_in(first, body)
+            # The queue stands still from here on, with room for 240, so 280 guests fill it and some find it full. No time limit but that of each request.
             for node in ("k1", "k2"):
-                rig.configure(node, config(False, max_queue=120))
-            would = lambda: answer("Dry run, per second")
-            until("the dry run", lambda: visit() or min(would().get(x, 0) for x in ("guests let in at once", "pass_missing")) > 0, 30, 0.2)
-            eq(shown("Mode"), "dry run", "the mode")
-            rig.configure("k2", config(False))
-            until("the settings differ", lambda: shown("Settings") == "differ", 15, 0.5)
-            eq(len(answer("Wait for a newcomer")), 1, "the wait, before Redis is away")
+                rig.configure(node, config(True, 0, max_queue=240))
+            with ThreadPoolExecutor(16) as pool:
+                line = list(pool.map(lambda i: take(("k1", "k2")[i % 2]), range(280)))
+            eq({b["reason"] for _, b in line if b.get("reason")}, {"queue_full"}, "why guests were refused")
+            line = {claims(b["ticket"])["n"]: (login, b["ticket"]) for login, b in line if b.get("ticket")}
+            for _ in range(3):
+                call("k1", first, token)
+            for _ in range(4):
+                call("k2", first)
+            agree("people wait")
+            waits = lambda: [rig.metrics("k1")['waiting{queue="loan"}'], *answer("Waiting now").values(), *answer("People who wait").values()]
+            until(lambda: "the same number of people wait, more than 200: %s" % waits(), lambda: len(waits()) == 3 and len(set(waits())) == 1 and waits()[0] > 200, 120, 0.5)
+            serving = lambda: rig.metrics("k1")['serving{queue="loan"}']
+            stood = serving()
+            for node in ("k1", "k2"):
+                rig.configure(node, config(True, max_queue=240))
+            until("the queue moves again", lambda: serving() >= stood + 4, 60, 0.5)
+            time.sleep(11)
+            (now,) = values("vector(time())", "").values()      # what the board shows at this moment is looked at when the turns are done
+            # Turns that are open for 10 s give an appointment, those of 30 s are lost. So ask those who were called 20 s and 45 s ago.
+            # Two are late and one is lost, so that a board that takes one for the other is wrong.
+            for ago, label, times in ((20, "late", 2), (45, "lost", 1)):
+                def enough():
+                    n = serving() - 2 * ago
+                    if n >= min(line):
+                        turn(*line.pop(min(line, key=lambda x: abs(x - n))))
+                    return seen.count(("Late and lost turns, per second", label)) >= times
+                until("turns that are " + label, enough, 180, 0.5)
+            agree("turns are late and lost")
+            speed = answer("Speed, per second", time=now)
+            eq((speed.keys(), 1.6 < speed["turns"] < 2.4), ({"turns", "numbers given out", "passes given out"}, True), "speeds: %s" % speed)
+            # Over 2 minutes the board would still count the time in which the queue stood still.
+            window = questions["Wait for a newcomer", "Wait for a newcomer"].split("[2m]")
+            eq(len(window), 2, "windows of 2 minutes in the wait for a newcomer")
+            (wait,), (waiting,) = values("[10s]".join(window), "", time=now).values(), answer("Waiting now", time=now).values()
+            eq(waiting / 2 * 0.8 < wait < waiting / 2 * 1.25, True, "seconds for a newcomer: %.0f, with %d people at 2 a second" % (wait, waiting))
+            eq((shown("Mode", time=now), shown("Redis", time=now), answer("Nodes", time=now)), ("people wait", "OK", {"Nodes": 2}), "the tiles")
+            eq({k: v < 5 for k, v in answer("Last answer from Redis", time=now).items()}, {"k1": True, "k2": True}, "age")
+            eq({k: v > 1e6 for k, v in answer("Free memory in the shared dict", time=now).items()}, {"k1": True, "k2": True}, "free bytes")
+            eq(answer("Recoveries in the last hour", time=now).keys(), {"recoveries"}, "recoveries")
+            until("the settings are the same, 30 s after the last change", lambda: shown("Settings") == "the same", 120, 0.5)
+            # A dry run of a queue that stands still again: whoever comes would have to wait.
+            rig.configure("k1", config(False, 0, max_queue=240))
+            until("the settings differ", lambda: shown("Settings") == "differ", 60, 0.5)
+            rig.configure("k2", config(False, 0, max_queue=240))
+            until("the mode", lambda: shown("Mode") == "dry run", 60, 0.5)
+            for node in ("k1", "k2", "k2"):
+                take(node, dry=True)
+                call(node, first, dry=True)
+            call("k1", first, dry=True)
+            agree("a dry run")
+            # Two counters with the same numbers all the time could be taken for each other. A lost turn is also a refusal, always.
+            course = {k: [m.get(k, 0) for m in moments] for k in moments[-1] if k[1] != "queue_endpoint ticket_expired"}
+            eq(len({*map(tuple, course.values())}), len(course), "counters that differ at some moment: %s" % course)
+            for node in ("k1", "k2"):
+                rig.configure(node, config(False, max_queue=240))
+            until("a wait is shown, before Redis is away", lambda: len(answer("Wait for a newcomer")) == 1, 60, 0.5)
+            (paused,) = values("vector(time())", "").values()
             rig.pause("redis")
-            until("no wait is shown", lambda: answer("Wait for a newcomer") == {}, 10, 0.5)
-            until("Redis is lost", lambda: shown("Redis") == "lost", 30, 0.5)
+            until("no wait is shown", lambda: answer("Wait for a newcomer") == {}, 60, 0.5)
+            until("Redis is lost", lambda: shown("Redis") == "lost", 60, 0.5)
             rig.unpause("redis")
-            until("it recovers", lambda: shown("Redis") == "recovering", 10, 0.2)
-            eq(answer("Wait for a newcomer"), {}, "the wait while the queue recovers")
-            until("all is well", lambda: shown("Redis") == "OK", 20, 0.5)
+            until("all is well", lambda: shown("Redis") == "OK", 60, 0.5)
+            # The queue recovers for 7.5 s. The last moment of that, as Prometheus has it, and what the board showed then.
+            (when,) = values('max(max_over_time(timestamp(kong_waiting_room_recovering{queue="$queue"} == 1)[10m:1s]))', "").values()
+            eq((when > paused, shown("Redis", time=when), answer("Wait for a newcomer", time=when)), (True, "recovering", {}), "while the queue recovers")
             return "%d questions, all %d metrics" % (len(questions), len(metrics))
 
 

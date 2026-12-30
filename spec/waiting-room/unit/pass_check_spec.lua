@@ -35,10 +35,11 @@ local now, breaks, count
 local function may_break(name) if breaks and breaks[name] then error("boom in " .. name .. " " .. tostring(breaks[name])) end end
 local P = pass_check.new({ random = function() return 0.5 end, now = function() may_break("now"); return now end,
   metrics = only("metrics", { count = function(_, ...) may_break("count"); count(...); return true end }) })
--- o: conf, pass, who (false: nobody), now, breaks = { [name of a call] = true }
+-- o: conf, pass, more = { [another header] = value }, who (false: nobody), now, breaks = { [name of a call] = true }
 -- -> what handle gave { code, body, headers }, and r = { counts, logs, headers, cleared, ok, err }
 local function ask(o)
   local r = { counts = {}, logs = {}, headers = { [PASS:lower()] = o.pass, ["x-other"] = "stays" }, cleared = {} }
+  for name, value in pairs(o.more or {}) do r.headers[name] = value end
   now, breaks = o.now or NOW, o.breaks
   local function log(...) for _, v in ipairs({ ... }) do r.logs[#r.logs + 1] = tostring(v) end; r.logged = true end
   local kong = only("kong", {
@@ -50,7 +51,13 @@ local function ask(o)
       get_credential = function() if o.who ~= false then return { id = "k" } end end,
     }),
     request = only("kong.request", {
-      get_header = function(name) may_break("get_header"); return r.headers[name:lower()] end, get_method = function() return "GET" end,
+      -- As in Kong: "_" in the name that came is as good as "-".
+      get_header = function(name)
+        may_break("get_header")
+        if r.headers[name:lower()] then return r.headers[name:lower()] end
+        for k, v in pairs(r.headers) do if k:gsub("_", "-") == name:lower() then return v end end
+      end,
+      get_method = function() return "GET" end,
     }),
     ctx = only("kong.ctx", { shared = {} }),
     service = only("kong.service", { request = only("kong.service.request", {
@@ -169,10 +176,19 @@ it("T11.3 enforce on and the code raises: the error goes on to Kong, nobody gets
     assert(tostring(r.err):find("boom in " .. name, 1, true), "the first error is kept: " .. tostring(r.err)); eq(r.counts, {}, "counters")
   end
 end)
+it("T50 a pass under a name with _ is a pass, and the backend does not see it either", function()
+  -- ask() looks at the headers for the backend after every request.
+  local p = pass()
+  for _, name in ipairs({ "x_waiting-room-pass", "x-waiting_room-pass", "x-waiting-room_pass", "x_waiting_room-pass", "x_waiting-room_pass", "x-waiting_room_pass", "x_waiting_room_pass" }) do
+    passes({ more = { [name] = p } }); passes({ pass = p, more = { [name] = p } }); refused({ more = { [name] = "abc" } }, 403, "pass_invalid")
+    passes({ more = { [name] = "abc" }, conf = DRY }, { ["would_reject_total{pass_invalid}"] = 1 })
+    passes({ more = { [name] = p }, conf = DRY, breaks = { get_header = true } }, { ["would_reject_total{error}"] = 1 })
+  end
+end)
 it("T11.4 the header is gone before anything can fail, in both modes", function()
   -- ask() looks at the header after every request. Here the very first step after it breaks.
   for _, enforce in ipairs({ true, false }) do
-    local _, r = ask({ pass = pass(), conf = { enforce = enforce }, breaks = { get_consumer = true } }); eq(r.cleared, { PASS:lower() })
+    local _, r = ask({ pass = pass(), conf = { enforce = enforce }, breaks = { get_consumer = true } }); eq(r.cleared[1], PASS:lower())
   end
 end)
 it("T11.5 no shared dict was looked at, and no module of the queue was loaded", function()
