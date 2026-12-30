@@ -118,7 +118,9 @@ def flow(kind, auth):
         seen = [rig.metrics(n) for n in nodes]
         eq(sum(m.get('issued_total{queue="loan"}', 0) for m in seen), 9, "issued_total")
         eq(sum(m.get('admitted_total{queue="loan"}', 0) for m in seen) >= 1, True, "admitted_total")
+        version = re.search(r'VERSION = "([^"]+)"', (ROOT / "kong/plugins/waiting-room/handler.lua").read_text())[1]
         for m in seen:
+            eq({k: v for k, v in m.items() if k.startswith("build_info")}, {'build_info{version="%s"}' % version: 1}, "the version")
             eq((m['recovering{queue="loan"}'], m['config_conflict{queue="loan"}'], m["dict_free_bytes"] > 0), (0, 0, True), "gauges")
             eq(m['serving{queue="loan"}'] > 0 and m['sync_age_seconds{queue="loan"}'] < 2, True, "gauges of the timer")
         quiet_logs(rig, guests)

@@ -7,11 +7,11 @@ local COUNTERS = { "issued_total", "admitted_total", "late_total", "expired_tota
 local WITH_REASON = { rejected_total = "queue,reason,role", would_reject_total = "queue,reason" }
 
 local function fake()
-  local p = { reg = {}, val = {} }
-  local function make(kind) return function(_, name, help, labels)
+  local p = { reg = {}, val = {}, LOCAL_STORAGE = true }
+  local function make(kind) return function(_, name, help, labels, here)
     assert(type(help) == "string" and #help > 0, "help text of " .. name)
     if p.reg[name] then error("registered twice " .. name) end
-    labels = labels or {}; p.reg[name] = kind .. ":" .. table.concat(labels, ",")
+    labels = labels or {}; p.reg[name] = kind .. ":" .. table.concat(labels, ",") .. (here and " in each worker" or "")
     local function key(l) l = l or {}; eq(#l, #labels, "labels of " .. name); return name .. "/" .. table.concat(l, ",") end
     return { set = function(_, v, l) assert(type(v) == "number", name); p.val[key(l)] = v end,
              inc = function(_, v, l) p.val[key(l)] = (p.val[key(l)] or 0) + v end, del = function(_, l) p.val[key(l)] = nil end }
@@ -19,7 +19,7 @@ local function fake()
   p.gauge, p.counter = make("gauge"), make("counter")
   return p
 end
-local function new() local p = fake(); return metrics.new(function() return p end), p end
+local function new() local p = fake(); return metrics.new(function() return p end, "2.0.0-rc.1"), p end
 local function row(o)
   local r = { queue = "q", serving = 1000.75, tail = 5000, sync_age = 0.2, recovering = false, config_conflict = false, enforce = true }
   for k, v in pairs(o or {}) do if v == "none" then r[k] = nil else r[k] = v end end
@@ -29,11 +29,14 @@ local function gauges(p, queue) local o = {}; for _, g in ipairs(GAUGES) do o[g]
 
 it("T8.1 exactly these metrics, with their labels", function()
   local m, p = new(); eq(m:register(), true)
-  local want = { waiting_room_dict_free_bytes = "gauge:" }
+  local want = { waiting_room_dict_free_bytes = "gauge:", waiting_room_build_info = "gauge:version in each worker" }
   for _, n in ipairs(GAUGES) do want["waiting_room_" .. n] = "gauge:queue" end
   for _, n in ipairs(COUNTERS) do want["waiting_room_" .. n] = "counter:queue" end
   for n, labels in pairs(WITH_REASON) do want["waiting_room_" .. n] = "counter:" .. labels end
   eq(p.reg, want); eq(m:register(), true, "a second call registers nothing twice")
+end)
+it("T54 a worker tells which version it runs, also when no queue is there", function()
+  local m, p = new(); m:register(); eq(p.val, { ["waiting_room_build_info/2.0.0-rc.1"] = 1 })
 end)
 it("T8.1 the gauges of a queue", function()
   local m, p = new(); m:push({ row(), row({ queue = "r", recovering = true, config_conflict = true, enforce = false, serving = 0, tail = 0 }) }, 12345)
@@ -79,13 +82,13 @@ end)
 it("T8.1 a prometheus that starts later is still found by each of the three calls", function()
   for name, call in pairs({ register = function(m) m:register() end, count = function(m) m:count("q", "issued_total") end, push = function(m) m:push({ row() }, 1) end }) do
     local p, up = fake(), false
-    local m = metrics.new(function() if not up then error("not ready") end; return p end)
+    local m = metrics.new(function() if not up then error("not ready") end; return p end, "2.0.0-rc.1")
     call(m); eq(p.reg, {}, name); up = true; call(m); eq(p.reg.waiting_room_tail, "gauge:queue", name)
   end
 end)
 it("T8.1 a queue removed while prometheus was not there yet leaves nothing behind", function()
   local p, up = fake(), true
-  local m = metrics.new(function() return up and p or nil end); m:push({ row() }, 1); up = false; m:push({}, 1); up = true; m:push({}, 1)
+  local m = metrics.new(function() return up and p or nil end, "2.0.0-rc.1"); m:push({ row() }, 1); up = false; m:push({}, 1); up = true; m:push({}, 1)
   eq(gauges(p, "q"), {})
 end)
 T.done()

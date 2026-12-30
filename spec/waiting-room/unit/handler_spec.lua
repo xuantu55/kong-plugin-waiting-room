@@ -11,11 +11,11 @@ local batch, sync, metrics, endpoint, redis = require(P .. "batch"), require(P .
 local state, process = require(P .. "state"), require "ngx.process"
 local function spy(module, name, note)
   local was = module[name]
-  module[name] = function(o, ...) note(o); return was(o, ...) end
+  module[name] = function(o, ...) note(o, ...); return was(o, ...) end
 end
 spy(batch, "new_call", function(o) now.call_opts = o end)
 spy(batch, "new", function(o) now.batch_opts = o end)
-spy(metrics, "new", function(o) now.get_prometheus = o end)
+spy(metrics, "new", function(o, version) now.get_prometheus, now.version = o, version end)
 spy(endpoint, "new", function(o) now.new_id = o.new_id end)
 spy(require(P .. "pass_check"), "new", function(o) now.door_opts = o end)
 spy(state, "new_lock", function(path) now.lock_path = path end)
@@ -51,6 +51,7 @@ local function start(o)
   }
   package.loaded[P .. "handler"] = nil
   local H = require(P .. "handler")
+  now.full, H.VERSION = H.VERSION, H.VERSION:match("^[%d.]+")       -- as Kong does with each plugin that it loads
   H:init_worker()
   return H
 end
@@ -72,9 +73,12 @@ end
 it("T12.1 priority and version", function()
   local H = start()
   local env = {}; setfenv(assert(loadfile("/w/" .. io.popen("ls /w | grep '^kong-plugin-waiting-room-.*rockspec$'"):read("*l"))), env)()
-  eq(H.PRIORITY, 900); eq((H.VERSION:gsub("%-rc%.", "rc")) .. "-1", env.version)
+  eq(H.PRIORITY, 900); eq((now.full:gsub("%-rc%.", "rc")) .. "-1", env.version)
 end)
 
+it("T54 the metrics tell the whole version, also when Kong has cut off the -rc.N", function()
+  start(); eq(now.version, now.full)
+end)
 it("T12.1 without the dict: one warning, the queue answers 503, passes are still checked", function()
   local H = start({ no_dict = true })
   eq(#now.logs, 1, "warnings"); eq(now.logs[1]:find("kong_waiting_room", 1, true) ~= nil, true, "the dict is named")

@@ -151,6 +151,9 @@ def reload(tag):
             sh("docker", "exec", rig.id + "-k1", "env", "=".join(rig.path(which)), "kong", "reload", timeout=30)
             until("the other version", lambda: rig.runs("k1") == which, 30, 0.2)       # one question may take 30 s more
             time.sleep(6)           # the old workers go on for up to 5 s
+            told = {tuple(k for k in rig.metrics("k1") if k.startswith("build_info")) for _ in range(20)}       # each answer, by whichever worker
+            mine = {('build_info{version="%s"}' % rig.VERSION[which],)}
+            eq(told == mine or which == "old" and told == {()}, True, "the version, in the metrics, after the reload to the %s one: %s" % (which, told))   # rc.8 and older tell none
             cuts.append((start - 1, time.time()))       # a call that began before the reload may be cut too
             again.set()
             until("those who lost their ticket have it back", lambda: all(len(p.numbers) > 1 or p.error for p in waiting[-6:]), 20)

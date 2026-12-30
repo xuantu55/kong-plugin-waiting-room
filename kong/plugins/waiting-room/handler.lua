@@ -12,7 +12,8 @@ local pass_check = require "kong.plugins.waiting-room.pass_check"
 local queue_endpoint = require "kong.plugins.waiting-room.queue_endpoint"
 
 local DICT, TOLD = "kong_waiting_room", 30
-local handler = { PRIORITY = 900, VERSION = "2.0.0-rc.8" }
+local VERSION = "2.0.0-rc.9"
+local handler = { PRIORITY = 900, VERSION = VERSION }      -- Kong cuts the -rc.N off this field when it loads the plugin
 
 local built = queues.build(nil)
 local P, E
@@ -52,7 +53,7 @@ if ngx.get_phase() == "init" and ngx.shared[DICT] and kong.configuration.role ~=
 end
 
 function handler:init_worker()
-  local m = metrics.new(get_prometheus)
+  local m = metrics.new(get_prometheus, VERSION)
   P = pass_check.new({ metrics = m })
   local new_id = id_maker()
   E = queue_endpoint.new({ metrics = m, new_id = new_id })
