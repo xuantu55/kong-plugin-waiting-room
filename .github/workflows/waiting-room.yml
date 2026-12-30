@@ -76,6 +76,13 @@ jobs:
       - run: python3 spec/waiting-room/e2e/alerts.py
       # The rocks of this plugin and of the guard, installed together.
       - run: python3 spec/waiting-room/test_rock.py
+      # What the nodes of a failed case wrote.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ github.job }}-${{ strategy.job-index }}
+          path: ~/.cache/waiting-room-rig/*/*.log
+          include-hidden-files: true    # .cache
 
   # An older Kong: the rocks as a user installs them, and the main flows.
   older:
@@ -97,6 +104,12 @@ jobs:
           path: guard
       - run: docker pull -q "$KONG_IMAGE" && docker pull -q redis:7.2
       - run: python3 spec/waiting-room/test_rock.py
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ github.job }}-${{ strategy.job-index }}
+          path: ~/.cache/waiting-room-rig/*/*.log
+          include-hidden-files: true    # .cache
 
   real:
     if: github.event_name == 'workflow_dispatch'
@@ -113,3 +126,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker pull -q "$KONG_IMAGE" && docker pull -q redis:7.2
       - run: python3 spec/waiting-room/${{ matrix.run }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ github.job }}-${{ strategy.job-index }}
+          path: ~/.cache/waiting-room-rig/*/*.log
+          include-hidden-files: true    # .cache

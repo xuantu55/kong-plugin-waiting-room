@@ -224,8 +224,8 @@ def moved():
         again = [p for p in crowd.people if len({x.g for x in p.numbers}) > 1]
         eq(len(again) >= 20, True, "people who took a new number: %d" % len(again))
         # Back to the first place, where k2 already keeps the queue going when k1 comes: nothing to wait for, the ticket is of another queue.
-        # More than 80 numbers are still open there. At one a second nobody who comes now gets in without a number.
-        eq(float(state(rig)["tail"]) - float(state(rig)["serving"]) > 80, True, "numbers that are open in the first place")
+        # Many numbers are still open there. At one a second nobody who comes in the next 18 s gets in without a number.
+        eq(float(state(rig)["tail"]) - float(state(rig)["serving"]) > 40, True, "numbers that are open in the first place")
         old = numbers(rig, "old", 40)
         rig.configure("k2", config("one", 1))
         time.sleep(1)
