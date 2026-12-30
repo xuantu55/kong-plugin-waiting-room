@@ -278,6 +278,41 @@ it("T6.7 the lock: the result of the function, and free again after an error in 
   eq(tostring(why):find("no time", 1, true) ~= nil, true, tostring(why))
   local bad, err = hold(function() error("boom") end); eq(bad, false); eq(tostring(err):find("boom", 1, true) ~= nil, true, tostring(err)); eq(is_free() and nobody(), true)
 end)
+it("T44 the master makes all lock files, readable for every user, and touches nothing that is there", function()
+  local ffi = require "ffi"; ffi.cdef("int umask(int)")
+  local function out(cmd) local p = io.popen(cmd); local s = p:read("*a"); p:close(); return (s:gsub("%s+$", "")) end
+  local dir = out("mktemp -d"); local path = dir .. "/w.lock"
+  -- A worker that was taken over could leave links here, for root to follow.
+  out(("cd %s; echo x > secret; ln -s %s/secret w.lock.6; ln -s %s/made w.lock.5; echo y > w.lock.3; chmod 600 secret w.lock.3"):format(dir, dir, dir))
+  local before = ffi.C.umask(63); local ok, err = pcall(state.make_files, path); ffi.C.umask(before)
+  eq(ok, true, tostring(err)); eq(out("ls -l /proc/" .. ngx.worker.pid() .. "/fd | grep -c " .. dir), "0", "lock files left open")
+  eq(out("cd " .. dir .. "; stat -c '%a %n' secret w.lock.3; cat secret w.lock.3; ls made 2>&1 | grep -c 'No such'"), "600 secret\n600 w.lock.3\nx\ny\n1", "what was there")
+  eq(out("cd " .. dir .. "; find . -type f -name 'w.lock*' -perm 644 | wc -l"), "30", "new files: 33 without the one that was there and two links")
+  local L, seen = state.new_lock(path), {}
+  local real_open = L.open
+  function L:open(suffix) seen[suffix] = true; return real_open(self, suffix) end
+  out("cd " .. dir .. "; rm w.lock.5 w.lock.6"); state.make_files(path); local n = out("ls " .. dir .. " | wc -l")
+  for i = 1, 500 do eq(L:run(function() end, 0, "q" .. i, function() return 0 end), true) end
+  eq(out("ls " .. dir .. " | wc -l"), n, "a queue makes no file that the master did not make"); eq(seen[".0"] and seen[".31"] and seen[""], true, "every group was used")
+  out("rm -r " .. dir); eq(pcall(state.make_files, "/nowhere/w.lock"), true, "a folder that is not there: the worker says so later")
+end)
+
+it("T44 a worker opens a file that is there without asking to make it", function()
+  -- In a folder with the sticky bit Linux refuses the other way when the file is of root. Seen here without root: a folder can be
+  -- locked too, and open() refuses to make one.
+  local fd, err = state.new_lock("/tmp"):open(""); eq(type(fd), "number", tostring(err))
+end)
+
+it("T44 a pipe in the place of a lock file does not stop the worker", function()
+  -- Opening a pipe to read waits for a writer. Here one comes after 2 s, so that this test ends in either case.
+  local p = io.popen("mktemp -d"); local dir = p:read("*l"); p:close()
+  os.execute(("cd %s; mkfifo w.lock w.lock.0; (sleep 2; exec 3<>w.lock 4<>w.lock.0; sleep 1) >/dev/null 2>&1 &"):format(dir))
+  ngx.update_time(); local L, start = state.new_lock(dir .. "/w.lock"), ngx.now()
+  for _, suffix in ipairs({ "", ".0" }) do local fd, err = L:open(suffix); eq(type(fd), "number", tostring(err)) end
+  ngx.update_time(); eq(ngx.now() - start < 1, true, "seconds in open(): " .. ngx.now() - start)
+  os.execute("rm -r " .. dir)
+end)
+
 it("T6.7 a lock file that cannot be opened: begin names it, apply returns false, no error is thrown", function()
   local path = "/no/such/directory/x.lock"; local S = fresh({ lock = state.new_lock(path) }); local c, err = S:begin(Q)
   eq(c, nil); eq(tostring(err):find(path, 1, true) ~= nil, true, "the path in: " .. tostring(err)); eq(S:apply(Q, { no = 1, made = now }, reply()), false)

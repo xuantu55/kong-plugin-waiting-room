@@ -28,8 +28,8 @@ class Serving:
     def read(self):
         while self.on:
             a = time.time()
-            v = float(self.rig.cli("redis", "hget", self.key, "serving", password=self.rig.password))
-            self.seen.append(((a + time.time()) / 2, v))
+            v = self.rig.cli("redis", "hmget", self.key, "serving", "tail", password=self.rig.password).split()
+            self.seen.append(((a + time.time()) / 2, *map(float, v)))
             time.sleep(0.2)
 
     def speed(self, since, until):
@@ -57,7 +57,7 @@ def rate():
         config = lambda r: rig.config(redis, queue={"admit_rate": r}, everywhere=[PROMETHEUS])
         start(rig, NODES, config(5))
         crowd, serving = Crowd(rig, NODES), Serving(rig)
-        crowd.add(600, 2)
+        crowd.add(800, 2)           # at most 750 are called before `last`
         time.sleep(10)
         slow = time.time()
         rig.configure("k1", config(20))
@@ -82,6 +82,8 @@ def rate():
         check_crowd(crowd, late)
         one_number(crowd.people)
         eq([x for x in crowd.seen() if x.status != 200][:5], [], "answers other than 200")
+        left = min(tail - v for t, v, tail in serving.seen if back < t <= last)     # `serving` goes a little past the tail
+        eq(left > 0, True, "people not called yet when the measuring ended (0: the queue was empty before, so the last speed says nothing): %d" % left)
         speeds = [serving.speed(a, b) for a, b in ((slow - 6, slow), (mixed, both), (fast + 1, fall), (back + 1, last))]
         eq([0.9 < got / want < 1.1 for got, want in zip((speeds[0], *speeds[2:]), (5, 20, 5))], [True] * 3, "people a second at 5, 20 and 5: %s" % speeds)
         eq(5 < speeds[1] < 20, True, "people a second while one node has 5 and one 20: %.1f" % speeds[1])
@@ -90,7 +92,7 @@ def rate():
         most = lambda since, until: max(sum(a <= t < a + 10 for t in times) for a in [since + i * 0.5 for i in range(int((until - 10 - since) * 2) + 1)])
         up, down = most(mixed, fall), most(back + 1, last + 0.5)
         eq((up <= 200 * 1.25, down <= 50 * 1.25), (True, True), "the most people in 10 s after a rise to 20, and after the fall to 5: %d, %d" % (up, down))
-        return "%s people a second at 5, 5 and 20, 20, 5; at most %d in 10 s after the rise, %d after the fall; 600 people, one number each" % (
+        return "%s people a second at 5, 5 and 20, 20, 5; at most %d in 10 s after the rise, %d after the fall; 800 people, one number each" % (
             ", ".join("%.1f" % s for s in speeds), up, down)
 
 

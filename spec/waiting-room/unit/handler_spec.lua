@@ -101,6 +101,16 @@ it("T32 a control plane serves no guests: no timer, and no word about the dict t
   start({ role = "data_plane" }); eq({ now.starts, #now.logs }, { 1, 0 }, "a data plane")
 end)
 
+it("T44 the master makes the lock files, and no process that has no queue", function()
+  local phase, make, made = ngx.get_phase, state.make_files, {}
+  state.make_files = function(path) made[#made + 1] = path end
+  local function files(in_phase, o) made = {}; ngx.get_phase = function() return in_phase end; start(o); ngx.get_phase = phase; return #made end
+  eq(files("init"), 1, "the master"); eq(made[1], now.lock_path, "the files that the workers open")
+  eq(files("init", { role = "data_plane" }), 1, "of a data plane")
+  eq({ files("init", { role = "control_plane" }), files("init", { no_dict = true }), files("init_worker"), files("timer") }, { 0, 0, 0, 0 }, "a control plane, no dict, a worker, the CLI")
+  state.make_files = make
+end)
+
 it("T12.2 every module gets its parts, and the same ones", function()
   start({ plugins = { prometheus = false } })
   eq(now.starts, 1, "the timer starts once"); eq(#now.logs, 0, "log")

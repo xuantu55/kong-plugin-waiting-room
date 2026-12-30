@@ -8,6 +8,7 @@ pcall(ffi.cdef, [[
   int wr_state_flock(int, int) __asm__("flock");
   int wr_state_open(const char *, int, int) __asm__("open");
   int wr_state_close(int) __asm__("close");
+  int wr_state_chmod(int, int) __asm__("fchmod");
 ]])
 local C = ffi.C
 local SEC = 1000000
@@ -18,7 +19,10 @@ local LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN = 1, 2, 4, 8
 -- Lock files of a node. With one for all queues, 32 workers that served 100 queues gave up waiting for it 2,000 times in 10 s:
 -- on a busy machine a worker often loses its CPU with the lock in its hands.
 local GROUPS = 32
-local O_CREAT_CLOEXEC = 64 + 524288          -- read only is enough for flock, so a file of another user works too
+local O_EXCL = 128
+-- O_CLOEXEC + O_NONBLOCK: a pipe that somebody has put in the place of a lock file would stop the worker in open(), with no end.
+local O_LOCK = 524288 + 2048                    -- read only is enough for flock, so a file of another user works too
+local O_CREAT = 64
 local BUSY = "the lock of the state is busy: "
 local BLANK = ("."):rep(22)    -- no generation yet; a dot is not a character of base64url, and not a space (readers split on spaces)
 local FIELDS = { "serving", "tail", "late", "expired", "sent", "heard", "since", "answered" }
@@ -35,6 +39,19 @@ Lock.__index, S.__index = Lock, S
 
 function state.new_lock(path) return setmetatable({ path = path }, Lock) end
 
+-- For the master. When root starts Kong with a prefix of its own, the workers are of another user and can make no file there.
+-- Only new files (O_EXCL): root must not follow a link that a worker has put there, nor change a file it did not make.
+-- An error is not told here: the worker that cannot open a file says which one.
+function state.make_files(path)
+  for i = -1, GROUPS - 1 do
+    local fd = C.wr_state_open(path .. (i < 0 and "" or "." .. i), O_LOCK + O_CREAT + O_EXCL, 420)
+    if fd >= 0 then
+      C.wr_state_chmod(fd, 420)        -- whatever the umask of root took away
+      C.wr_state_close(fd)
+    end
+  end
+end
+
 -- flock belongs to the open file description, which workers forked from one parent would share: each process opens its own.
 -- The light threads of one worker share the descriptor and so never block each other, which is fine: nothing yields inside.
 function Lock:open(suffix)
@@ -45,7 +62,9 @@ function Lock:open(suffix)
   end
   if self.fds[suffix] then return self.fds[suffix] end
   local path = self.path .. suffix
-  local fd = C.wr_state_open(path, O_CREAT_CLOEXEC, 420)
+  -- First without O_CREAT: in a folder with the sticky bit Linux refuses that for a file of another user, here of root.
+  local fd = C.wr_state_open(path, O_LOCK, 0)
+  if fd < 0 then fd = C.wr_state_open(path, O_LOCK + O_CREAT, 420) end
   if fd < 0 then return nil, ("cannot open the lock file %s (errno %d)"):format(path, ffi.errno()) end
   self.fds[suffix] = fd
   return fd

@@ -115,11 +115,13 @@ class Rig:
         else:
             print("logs kept in", self.dir, file=sys.stderr)
 
-    def run(self, name, image, *cmd, env=None, ports=()):
+    def run(self, name, image, *cmd, env=None, ports=(), user=None):
         # --dns: Kong asks for an SRV record of "redis" first, and Docker sends that on to the DNS of the machine. When that one took
         # 4 s to say no, each call to Redis was over its limit of 1.5 s. With an address where nobody listens the no comes at once.
         a = ["docker", "run", "-d", "--label", "wr=" + self.id, "--dns", "127.0.0.1", "--network", self.id, "--name", self.id + "-" + name,
              "--network-alias", name, "--ulimit", "nofile=65535:65535", "-v", "%s:/w:ro" % (self.dir / "src"), "-v", "%s:/rig:ro" % self.dir]
+        if user:
+            a += ["--user", user]
         for k, v in (env or {}).items():
             a += ["-e", "%s=%s" % (k, v)]
         for p in ports:
@@ -295,11 +297,13 @@ class Rig:
             {"name": "api", "url": "http://backend:9000", "retries": 0, "routes": [{"name": "api", "paths": ["/api"], "strip_path": False}],
              "plugins": [login, d, *api]}]}
 
-    def kong(self, name, config, workers=2, dict_size="10m", env=None, plugins="bundled,waiting-room"):
+    def kong(self, name, config, workers=2, dict_size="10m", env=None, plugins="bundled,waiting-room", user=None, first=None):
+        """first: a command of sh before Kong starts."""
         folder = self.dir / name
         folder.mkdir(exist_ok=True)
         (folder / "kong.json").write_text(json.dumps(config))
-        self.run(name, KONG, env={**self.kong_env(name, workers, dict_size, plugins), **(env or {})}, ports=(8000, 8001))
+        cmd = ["sh", "-c", first + " && exec /docker-entrypoint.sh kong docker-start"] if first else []
+        self.run(name, KONG, *cmd, env={**self.kong_env(name, workers, dict_size, plugins), **(env or {})}, ports=(8000, 8001), user=user)
         self.nodes.append(name)
 
         def up():

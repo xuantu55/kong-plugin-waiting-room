@@ -12,7 +12,7 @@ local pass_check = require "kong.plugins.waiting-room.pass_check"
 local queue_endpoint = require "kong.plugins.waiting-room.queue_endpoint"
 
 local DICT, TOLD = "kong_waiting_room", 30
-local handler = { PRIORITY = 900, VERSION = "2.0.0-rc.6" }
+local handler = { PRIORITY = 900, VERSION = "2.0.0-rc.7" }
 
 local built = queues.build(nil)
 local P, E
@@ -45,6 +45,12 @@ local function id_maker()
   return function() n = n + 1; return prefix .. n end
 end
 
+local function lock_path() return kong.configuration.prefix .. "/waiting-room.lock" end
+-- Kong loads this file in the master before it starts the workers, and again at a reload.
+if ngx.get_phase() == "init" and ngx.shared[DICT] and kong.configuration.role ~= "control_plane" then
+  state.make_files(lock_path())
+end
+
 function handler:init_worker()
   local m = metrics.new(get_prometheus)
   P = pass_check.new({ metrics = m })
@@ -60,7 +66,7 @@ function handler:init_worker()
     ngx.log(ngx.WARN, "waiting-room: the shared dict ", DICT, " is missing, queues answer 503")
     return
   end
-  local S = state.new({ dict = dict, lock = state.new_lock(kong.configuration.prefix .. "/waiting-room.lock") })
+  local S = state.new({ dict = dict, lock = state.new_lock(lock_path()) })
   local call = wrap(batch.new_call({ state = S, eval = redis.eval, random = random.bytes, locks = locks }), locks)
   local U = users.new({ dict = dict })
   local B = batch.new({ call = call, users = U, metrics = m })

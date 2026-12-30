@@ -4,6 +4,20 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.0.0-rc.7] - 2026-12-30
+
+- Security: with `identity.source: header`, a guest could pose as another user.
+  Kong reads `X_User_Id` as `X-User-Id`. Seen on Kong 3.5.0 even when a proxy or
+  a plugin had set the right header, and on 3.9.5 when it had removed it. So one
+  guest could take many numbers. Only the exact name counts now, and a request
+  that has the header twice, or more than 1000 headers, has no identity. The
+  other sources were not affected.
+- Fixed: when root starts Kong with a `KONG_PREFIX` that belongs to root, no
+  queue ever opened: guests got 503 `unavailable`, or a pass with `enforce:
+  false`. The workers run as another user and could not make their lock files
+  there. The log said `cannot open the lock file`. The master process makes
+  these files now.
+
 ## [2.0.0-rc.6] - 2026-12-30
 
 - Fixed: on a node with many workers and many busy queues, a few guests got 503
@@ -87,6 +101,7 @@ The old design. Do not use it: when many people in a row take a place and
 leave, the queue can stand still for minutes, until their places expire. It
 gets no more fixes. Its files and its changelog are at the tag.
 
+[2.0.0-rc.7]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.7
 [2.0.0-rc.6]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.6
 [2.0.0-rc.5]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.5
 [2.0.0-rc.4]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.4

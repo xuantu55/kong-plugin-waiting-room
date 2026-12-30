@@ -215,6 +215,62 @@ def tls(kind):
             eq(rig.metrics(n).get('recovering{queue="loan"}'), 1, "the queue on %s is not open" % n)
 
 
+def header_name():
+    """T45: a proxy or a plugin sets the header that names the guest. Kong also reads X_User_Id as X-User-Id, and old versions prefer it."""
+    who = {"source": "header", "name": "X-User-Id"}
+    proxy = {"name": "pre-function", "config": {"access": ["ngx.req.set_header('X-User-Id', kong.request.get_query_arg('login'))"]}}   # nobody: removes it
+    with Rig() as rig:
+        rig.kong("k1", rig.config(rig.redis(), queue={"identity": who}, door={"identity": who}, front=[proxy], api=[proxy], everywhere=[PROMETHEUS]))
+        each_open(rig)
+
+        def ask(method, path, login=None, headers=None):
+            return rig.ask("k1", method, path + ("?login=" + login if login else ""), {"Authorization": rig.bearer("app"), **(headers or {})})
+
+        def sub(r):
+            eq(r.status, 200, "the queue: %s" % r.raw)
+            return claims(r.body.get("ticket") or r.body["pass"])["sub"]
+        alice, bob = sub(ask("POST", "/queue", "alice")), sub(ask("POST", "/queue", "bob"))
+        eq(alice != bob, True, "two guests")
+        for name in ("X_User_Id", "x_user_id", "X_User-Id", "X-User-Id"):
+            for value in ("bob", "1", "2"):
+                eq(sub(ask("POST", "/queue", "alice", {name: value})), alice, "alice with %s: %s" % (name, value))
+            r = ask("POST", "/queue", None, {name: "bob"})
+            eq((r.status, r.body.get("reason")), (401, "identity_missing"), "nobody with %s: bob" % name)
+        many = {"h%d" % i: "1" for i in range(1100)}
+        eq(sub(ask("POST", "/queue", "alice", dict(list(many.items())[:900]))), alice, "alice with 900 more headers")
+        r = ask("POST", "/queue", "alice", many)                         # more than Kong reads: there may be a second one. Kong 3.9.5 itself refuses them
+        eq((r.status, r.body.get("reason")) in ((401, "identity_missing"), (400, None)), True, "alice with 1100 more headers: %s" % r.raw)
+        time.sleep(1.5)                                                  # Kong adds up the numbers of its workers once a second
+        eq(rig.metrics("k1")['issued_total{queue="loan"}'], 2, "numbers for two guests")
+        got = until("alice is in", lambda: ask("POST", "/queue", "alice").body.get("pass"), 15, 0.3)
+        eq(ask("GET", "/api", "alice", {PASS: got, "X_User_Id": "bob"}).status, 200, "the API for alice")
+        for login in ("bob", None):
+            r = ask("GET", "/api", login, {PASS: got, "X_User_Id": "alice"})
+            eq(r.status in (401, 403), True, "the pass of alice in the hands of %s: %s" % (login, r.raw))
+
+
+def started_by_root(owner, mode):
+    """T44: root starts Kong, and the workers are of the user kong. In a prefix of root they can make no file. In one of kong with the
+    sticky bit, where all may write, Linux lets nobody open a file of root in the way that would also make it."""
+    with Rig() as rig:
+        rig.kong("k1", rig.config(rig.redis(), everywhere=[PROMETHEUS]), user="root", env={"KONG_PREFIX": "/srv/kong"},
+                 first="mkdir /srv/kong && chown %s /srv/kong && chmod %s /srv/kong" % (owner, mode))
+        def who(what, *more):
+            return rig.exec("k1", "sh", "-c", what, *more)
+        eq(who("stat -c '%U %a' /srv/kong"), owner + " " + mode, "the prefix")
+        if mode == "1777":
+            eq(int(who("cat /proc/sys/fs/protected_regular")) > 0, True, "this kernel guards such folders")
+        eq(who('for p in /proc/[0-9]*; do case "$(tr "\\0" " " < $p/cmdline)" in "nginx: worker"*) stat -c %U $p;; esac; done').split(), ["kong"] * 2, "the user of the workers")
+        guest = Guest(rig, names(1)[0], ["k1"])
+        each_open(rig)
+        guest.enter()
+        rig.exec("k1", "kong", "reload", "-p", "/srv/kong")
+        time.sleep(7)           # the old workers are gone after 5 s
+        guest = Guest(rig, "late", ["k1"])
+        guest.enter()
+        quiet_logs(rig, [guest])
+
+
 def no_dict():
     """T12.1: a node without the shared dict says so, answers 503 in the queue and still checks passes."""
     with Rig() as rig:
@@ -572,7 +628,8 @@ CASES = {"%s_%s" % (kind, auth): functools.partial(flow, kind, {"jwt": "jwt", "k
 CASES.update({"chain_" + kind: functools.partial(chain, kind, auth) for kind, auth in (("standalone", "jwt"), ("sentinel", "jwt"), ("cluster", "key-auth"))})
 CASES.update({"acl_" + kind: functools.partial(acl, kind) for kind in ("standalone", "sentinel", "cluster")})
 CASES.update({"tls_" + kind: functools.partial(tls, kind) for kind in ("standalone", "sentinel", "cluster")})
-CASES.update({f.__name__: f for f in (no_dict, other_429, guard_no_dict, guard_redis_down, guard_pass_expired, cors, many)})
+CASES.update({"started_by_root_" + name: functools.partial(started_by_root, *how) for name, how in (("own", ("root", "755")), ("sticky", ("kong", "1777")))})
+CASES.update({f.__name__: f for f in (header_name, no_dict, other_429, guard_no_dict, guard_redis_down, guard_pass_expired, cors, many)})
 
 if __name__ == "__main__":
     main(CASES)

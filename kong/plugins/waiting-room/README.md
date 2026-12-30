@@ -19,7 +19,7 @@ The plugin needs Kong 3.5 or later. An older Kong does not call the function tha
 1. Install from a checkout:
 
    ```bash
-   luarocks make kong-plugin-waiting-room-2.0.0rc6-1.rockspec
+   luarocks make kong-plugin-waiting-room-2.0.0rc7-1.rockspec
    ```
 
    This also installs `kong-redis-cluster` 1.8.0 from luarocks.org, for which LuaRocks needs `curl` or `wget`, and `lua-resty-jwt` 0.2.3 when Kong is older than 3.8, the first version that has it. Use LuaRocks 3.12 or later. If you copy the files instead, copy `kong/plugins/waiting-room/`; it holds all the Lua code of the plugin. A Kong older than 3.8 then still needs `lua-resty-jwt`.
@@ -202,7 +202,7 @@ Rules:
 
 - Every issuer of tokens needs its own consumer. Two issuers must not share one consumer if both can produce the same claim value.
 - A claim must be a string that is not empty, or an integer up to 2^53 - 1. Larger integers are refused, because two users could become one: use strings.
-- With `header`, the plugin cannot know who set the header. The layer in front of Kong must remove the header that a client sends, then set a trusted value.
+- With `header`, the plugin cannot know who set the header. The layer in front of Kong must remove the header that a client sends, then set a trusted value. Only the exact name counts: `X_User_Id` is not `X-User-Id`. A request that has the header twice, or more than 1000 headers, has no identity.
 
 Without identity, `queue_endpoint` returns 401 `identity_missing` (even when `enforce: false`). `pass_check` with `enforce: false` allows the request and counts `would_reject_total`.
 

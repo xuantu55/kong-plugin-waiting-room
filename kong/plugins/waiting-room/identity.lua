@@ -22,6 +22,15 @@ local function claim(name, kong)
   if type(v) == "number" and v % 1 == 0 and math.abs(v) <= MAX_INTEGER then return "n", ("%d"):format(v) end
 end
 
+-- Only a header of exactly this name. kong.request.get_header also takes X_User_Id for X-User-Id, and Kong 3.5 even when a proxy or
+-- a plugin has set the right one: a guest could be anybody, and as many guests as they like. Two values are nobody,
+-- and so is a request with more headers than Kong reads (1000), where a second value may be among the rest.
+local function header(name, kong)
+  local headers, cut = kong.request.get_headers(1000)
+  local v = rawget(headers, name:lower())
+  return not cut and type(v) == "string" and v or nil
+end
+
 local _M = {}
 
 -- -> bytes that name the guest | nil: nobody
@@ -31,7 +40,7 @@ function _M.get(conf, kong)
   local owner = consumer and consumer.id or ""
   local kind, value = "s", nil
   if source == "header" then
-    value = kong.request.get_header(name)
+    value = header(name, kong)
   elseif credential then
     -- Without a credential Kong let the request through as its anonymous consumer: all of those would be one guest.
     if source == "consumer" then value = owner
