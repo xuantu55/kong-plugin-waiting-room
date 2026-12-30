@@ -12,7 +12,7 @@ local pass_check = require "kong.plugins.waiting-room.pass_check"
 local queue_endpoint = require "kong.plugins.waiting-room.queue_endpoint"
 
 local DICT, TOLD = "kong_waiting_room", 30
-local handler = { PRIORITY = 900, VERSION = "2.0.0-rc.4" }
+local handler = { PRIORITY = 900, VERSION = "2.0.0-rc.5" }
 
 local built = queues.build(nil)
 local P, E
@@ -77,10 +77,7 @@ function handler:access(conf)
   if conf.role == "pass_check" then
     code, body, headers = P:handle(conf, kong)
   else
-    local q = built.by_plugin[conf.__plugin_id]
-    -- A request may still hold the config from before a change. It must not take a number of the queue that took its place.
-    if q and q.name ~= conf.queue then q = nil end
-    code, body, headers = E:handle(conf, q, kong)
+    code, body, headers = E:handle(conf, queues.of(built, conf), kong)
   end
   if code then return kong.response.exit(code, body, headers) end
 end

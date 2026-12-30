@@ -3,6 +3,7 @@
 What people keep, and how fast they come in, as "Changing the settings" in the README says it.
 """
 import collections
+import copy
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -203,6 +204,61 @@ def address():
         return "200 people keep their numbers, %d come in after the change; %d answers of %d were 503" % (after, sum(heard.values()), len(crowd.seen()))
 
 
+def other():
+    """The whole configuration comes again every second, with changes elsewhere: a new service, and other names for those of the queue, so its plugins get another id each time."""
+    with Rig() as rig:
+        config = rig.config(rig.redis(), queue={"admit_rate": 10}, everywhere=[PROMETHEUS])
+        start(rig, NODES, config)
+        crowd, serving = Crowd(rig, NODES), Serving(rig)
+        crowd.add(400, 1)
+        until("people are inside", lambda: sum(bool(p.pass_token) for p in crowd.people) >= 10, 15)
+        ids = lambda: {p["id"] for p in rig.ask("k1", "GET", "/plugins", port=8001).body["data"] if p["name"] == "waiting-room"}
+        first = ids()
+        users, pushing, calls, seen = [p for p in crowd.people if p.pass_token][:10], threading.Event(), [], []
+        pushing.set()
+
+        def push(node):
+            """-> how often"""
+            for i in range(1, 1000):
+                if not pushing.is_set():
+                    return i - 1
+                new, at = copy.deepcopy(config), time.time()
+                for s in new["services"]:
+                    s["name"] += "-%d" % i
+                new["services"].append({"name": "more", "url": "http://backend:9000", "routes": [{"name": "more", "paths": ["/more%d" % i]}]})
+                rig.configure(node, new)
+                time.sleep(max(0, at + 1 - time.time()))
+
+        def call(p):
+            while pushing.is_set():
+                calls.append(p.api())
+                time.sleep(0.1)
+        with ThreadPoolExecutor(len(NODES) + len(users)) as pool:
+            since = time.time()
+            pushes, others = [pool.submit(push, n) for n in NODES], [pool.submit(call, p) for p in users]
+            try:
+                while time.time() < since + 25:
+                    seen += conflicts(rig)
+                    time.sleep(1)
+                end = time.time()
+            finally:
+                pushing.clear()
+            pushes = [x.result() for x in pushes]
+            [x.result() for x in others]
+        late = crowd.join(60)
+        serving.end()
+        check_crowd(crowd, late)
+        one_number(crowd.people)
+        eq(first & ids(), set(), "plugins that kept their id")
+        eq(min(pushes) >= 15, True, "configurations for each node: %s (is this machine too slow?)" % pushes)
+        speed = serving.speed(since, end)
+        eq(9.5 <= speed <= 10.5, True, "people a second in the meantime: %.2f" % speed)
+        eq({(x.path, x.status) for x in crowd.seen()}, {("/queue", 200), ("/api", 200)}, "answers")
+        eq(set(seen), {0}, "config_conflict")
+        eq([l for n in NODES for l in rig.logs(n).splitlines() if "waiting-room" in l and ("[warn]" in l or "[error]" in l)][:3], [], "lines of the plugin in the logs")
+        return "%s configurations, %.1f people a second, %d answers of the queue and %d of the API, all 200" % (pushes, speed, len(crowd.seen(path="/queue")), len(calls))
+
+
 def moved():
     """Another key_prefix is another queue: who waits starts again, by themselves, and passes stay good. Another name ends the passes too."""
     with Rig() as rig:
@@ -255,7 +311,7 @@ def moved():
             len(inside), len(again), 200 - len(inside), len(old))
 
 
-CASES = {"rate": rate, "window": window, "full": full, "address": address, "moved": moved}
+CASES = {"rate": rate, "window": window, "full": full, "address": address, "other": other, "moved": moved}
 
 if __name__ == "__main__":
     main(CASES, 2)

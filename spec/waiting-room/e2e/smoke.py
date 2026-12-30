@@ -1,6 +1,9 @@
 """T12: the plugin in a real Kong, from the login to the API. usage: [KONG_IMAGE=kong:3.9.5] [WR_REDIS=8] smoke.py [case ...]"""
+import collections
+import copy
 import functools
 import json
+import re
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -521,12 +524,55 @@ def cors():
         quiet_logs(rig, [guest])
 
 
+def many():
+    """100 queues on one node: each goes at its own rate, and one that is empty costs about 5 calls to Redis a second, on a connection that stays open."""
+    with Rig() as rig:
+        config = rig.config(rig.redis(), everywhere=[PROMETHEUS])       # 5 people a second
+        queue = config["services"].pop(0)
+        for i in range(100):
+            s = copy.deepcopy(queue)
+            s["name"], s["routes"][0]["name"], s["routes"][0]["paths"] = "q%d" % i, "q%d" % i, ["/q%d/" % i]
+            s["plugins"][1]["config"]["queue"] = "q%d" % i
+            config["services"].append(s)
+        rig.kong("k1", config)
+        read = lambda name: {k.split('"')[1]: v for k, v in rig.metrics("k1").items() if k.startswith(name + "{")}
+        until("100 queues are open", lambda: sorted(read("recovering").values()) == [0] * 100, 30, 0.5)
+        connections = lambda: int(re.search(r"total_connections_received:(\d+)", rig.cli("redis", "info", "stats", password=rig.password))[1])
+        old = connections()
+        count = collections.Counter(re.findall(r'^\S+ \[\d+ [^l]\S*\] "evalsha" "\w+" "1" "[^"]*\{wr:(\w+)\}', rig.exec("redis", "timeout", "5", "redis-cli", "-a", rig.password, "--no-auth-warning", "monitor", check=False), re.M | re.I))
+        new = connections() - old       # redis-cli opens some itself
+        eq(new < 20, True, "new connections to Redis in 5 s: %d" % new)
+        each = {s["name"]: count[s["name"]] / 5 for s in config["services"] if s["name"] != "api"}
+        eq({k: round(v, 1) for k, v in each.items() if not 3 < v < 7}, {}, "queues with too few or too many calls to Redis a second")
+        busy = ["q%d" % i for i in range(0, 100, 10)]
+        ask = lambda name, i, method="POST", ticket=None: rig.ask("k1", method, "/%s/" % name, {"Authorization": rig.bearer("guest%d" % i), **({TICKET: ticket} if ticket else {})})
+        with ThreadPoolExecutor(10) as pool:
+            for i in range(0, 2000, 10):        # until enough people wait for all of the 8 s, however slow this machine is
+                got = list(pool.map(lambda x: ask(*x), [(name, j) for j in range(i, i + 10) for name in busy]))
+                eq({r.status for r in got}, {200}, "answers")
+                served, tail = read("serving"), read("tail")
+                if min(tail[name] - served[name] for name in busy) >= 70:
+                    break
+            else:
+                raise AssertionError("no 70 people wait in each busy queue: %s" % {name: tail[name] - served[name] for name in busy})
+        ticket = got[-1].body["ticket"]
+        eq([(r.status, r.body.get("reason")) for r in (ask(busy[-1], i + 9, "GET", ticket), ask(busy[0], i + 9, "GET", ticket))], [(200, None), (400, "ticket_invalid")], "a ticket in its own queue, and in another one")
+        since, first = time.time(), read("serving")
+        time.sleep(8)
+        last, took = read("serving"), time.time() - since
+        speed = {name: (last[name] - first[name]) / took for name in last}
+        eq([(k, round(v, 1)) for k, v in speed.items() if k in busy and not 4.2 < v < 5.8], [], "queues that do not go at 5 a second")
+        eq([k for k, v in speed.items() if k not in busy and v], [], "empty queues that move")
+        eq([x for x in rig.logs("k1").splitlines() if "waiting-room" in x and ("[warn]" in x or "[error]" in x)][:3], [], "lines of the plugin in the log")
+        return "%.1f to %.1f calls to Redis a second for each queue; %d people in each of 10, which go at %.1f to %.1f people a second" % (min(each.values()), max(each.values()), i + 10, min(speed[x] for x in busy), max(speed[x] for x in busy))
+
+
 CASES = {"%s_%s" % (kind, auth): functools.partial(flow, kind, {"jwt": "jwt", "key": "key-auth"}[auth])
          for kind, auth in (("standalone", "jwt"), ("standalone", "key"), ("sentinel", "jwt"), ("cluster", "key"))}
 CASES.update({"chain_" + kind: functools.partial(chain, kind, auth) for kind, auth in (("standalone", "jwt"), ("sentinel", "jwt"), ("cluster", "key-auth"))})
 CASES.update({"acl_" + kind: functools.partial(acl, kind) for kind in ("standalone", "sentinel", "cluster")})
 CASES.update({"tls_" + kind: functools.partial(tls, kind) for kind in ("standalone", "sentinel", "cluster")})
-CASES.update({f.__name__: f for f in (no_dict, other_429, guard_no_dict, guard_redis_down, guard_pass_expired, cors)})
+CASES.update({f.__name__: f for f in (no_dict, other_429, guard_no_dict, guard_redis_down, guard_pass_expired, cors, many)})
 
 if __name__ == "__main__":
     main(CASES)

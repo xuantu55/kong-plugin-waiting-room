@@ -54,8 +54,6 @@ jobs:
       WR_GUARD: ${{ github.workspace }}/guard
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0    # upgrade.py takes older releases from their tags
       # The guard stands behind the queue in one case.
       - uses: actions/checkout@v4
         with:
@@ -70,12 +68,35 @@ jobs:
       - run: python3 spec/waiting-room/e2e/smoke.py
       # With a database, and with a control plane.
       - run: docker pull -q postgres:17 && python3 spec/waiting-room/e2e/modes.py
-      - run: python3 spec/waiting-room/e2e/upgrade.py
-      - run: python3 spec/waiting-room/e2e/settings.py
       - run: python3 spec/waiting-room/e2e/browser.py
-      - run: python3 spec/waiting-room/e2e/alerts.py
       # The rocks of this plugin and of the guard, installed together.
       - run: python3 spec/waiting-room/test_rock.py
+      # What the nodes of a failed case wrote.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ github.job }}-${{ strategy.job-index }}
+          path: ~/.cache/waiting-room-rig/*/*.log
+          include-hidden-files: true    # .cache
+
+  # What an operator does to a queue with people in it, and what they see of it.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        kong: ["3.9.1", "3.9.5"]
+    env:
+      KONG_IMAGE: kong:${{ matrix.kong }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0    # upgrade.py takes older releases from their tags
+      - run: docker pull -q "$KONG_IMAGE" && docker pull -q redis:7.2
+      - run: python3 spec/waiting-room/e2e/upgrade.py
+      - run: python3 spec/waiting-room/e2e/settings.py
+      - run: python3 spec/waiting-room/e2e/alerts.py
       # What the nodes of a failed case wrote.
       - uses: actions/upload-artifact@v4
         if: failure()

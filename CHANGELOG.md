@@ -4,13 +4,20 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0-rc.5] - 2026-12-30
 
+- Fixed: a request that was under way while Kong loaded a configuration in which
+  the plugin has another id got 503 `unavailable`.
+- Fixed: a node with more than 64 queues opened new connections to Redis all the
+  time. With 200 queues it ran out of ports after about a minute, and calls
+  failed with `cannot assign requested address`. Not with Redis Cluster.
 - `tools/grafana/waiting-room.json`: a dashboard for Grafana.
+- Tested: 100 queues on one node. The README says what a queue costs.
 - Tested: another version of the plugin while people wait, and the way back. The
   README says how to go from one 2.x to the next.
 - Tested: other settings while people wait. The README says for each setting
-  what that means for them.
+  what that means for them, and that loading the configuration again and again
+  does nothing to them.
 
 ## [2.0.0-rc.4] - 2026-12-30
 
@@ -69,6 +76,7 @@ The old design. Do not use it: when many people in a row take a place and
 leave, the queue can stand still for minutes, until their places expire. It
 gets no more fixes. Its files and its changelog are at the tag.
 
+[2.0.0-rc.5]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.5
 [2.0.0-rc.4]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.4
 [2.0.0-rc.3]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.3
 [2.0.0-rc.2]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.2

@@ -19,7 +19,9 @@ local pcall = pcall
 local max = math.max
 
 local KEEPALIVE_MS = 60000
-local POOL_SIZE = 64
+-- Every beat calls for all queues at once. A smaller pool closes the connections it has no room for: with 200 queues and room for 64,
+-- a node opened 650 connections a second and ran out of ports in a minute. As many as resty.rediscluster keeps.
+local POOL_SIZE = 1000
 
 local _M = {}
 

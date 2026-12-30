@@ -28,6 +28,8 @@ local function place(r)
   return table.concat({ r.mode, at, ("%.0f"):format(value(r.database, 0) + 0), value(r.key_prefix, "waiting-room") }, "\0")
 end
 
+local function id_of(c) return to_hex(ngx.sha1_bin(c.queue .. "\0" .. place(c.redis))):sub(1, 12) end
+
 local _M = {}
 
 function _M.build(configs)
@@ -40,7 +42,7 @@ function _M.build(configs)
 
   local list, by_plugin, by_id, by_name = {}, {}, {}, {}
   for _, c in ipairs(sorted) do
-    local id = to_hex(ngx.sha1_bin(c.queue .. "\0" .. place(c.redis))):sub(1, 12)
+    local id = id_of(c)
     local q = by_id[id]
     if not q then
       q = { id = id, name = c.queue, key = value(c.redis.key_prefix, "waiting-room") .. ":{wr:" .. c.queue .. "}",
@@ -58,6 +60,17 @@ function _M.build(configs)
     by_plugin[c.__plugin_id] = q
   end
   return { list = list, by_plugin = by_plugin }
+end
+
+-- The queue of a request. It may still hold the config from before a change: then its plugin is gone, or is one of another queue
+-- by now, and it must not take a number there. Its own queue may be here all the same, under another plugin.
+function _M.of(built, conf)
+  local q = built.by_plugin[conf.__plugin_id]
+  if q and q.name == conf.queue then return q end
+  local id = id_of(conf)
+  for _, other in ipairs(built.list) do
+    if other.id == id then return other end
+  end
 end
 
 return _M

@@ -139,6 +139,16 @@ it("T12.2 a request that still holds the old config takes no number of another q
   eq((ask(H, queue("1", "card"), "POST")), 200, "the new config")
 end)
 
+it("T39 a request whose plugin is gone finds its queue under another plugin, and no queue in another place", function()
+  local H = start(); H:configure({ queue("2", "loan"), queue("3", "card") })
+  now.sync.call(now.sync.queues()[1], 0)
+  now.eval = function() return reply({ tail = 40, first = 40, count = 1 }) end
+  local before = now.evals
+  local moved = queue("1", "loan"); moved.redis.host = "r-other"
+  eq((ask(H, moved, "POST")), 503, "another place"); eq((ask(H, queue("1", "home"), "POST")), 503, "another name"); eq(now.evals, before, "calls")
+  eq((ask(H, queue("1", "loan"), "POST")), 200, "the plugin has another id now")
+end)
+
 it("T12.2 POST gives a number, GET with the ticket asks for the turn", function()
   local H = start()
   local c = queue("q"); H:configure({ c })
