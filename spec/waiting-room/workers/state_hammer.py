@@ -1,6 +1,6 @@
 """T6.3, T6.4, T6.6: state.lua in eight real nginx workers that race, are stopped (SIGSTOP) and are killed (kill -9).
 
-usage: run-workers.sh state_hammer        WR_ROUNDS=<steps of T6.3> (default 200000)
+usage: run-workers.sh state_hammer        WR_ROUNDS=<steps of T6.3> (default 200000, at least 20000, or some kinds of reply may not come up)
 Three containers at the same time, one per scenario. state_hammer.conf runs the pieces of Lua below in the worker they are sent to.
 Times are microseconds of CLOCK_MONOTONIC taken by the workers, so a slow machine does not change what is right.
 """
@@ -21,7 +21,7 @@ import model  # noqa: E402
 
 WORKERS = 8
 SEC = 1_000_000
-ROUNDS = int(os.environ.get("WR_ROUNDS") or 200_000)
+ROUNDS = max(20_000, int(os.environ.get("WR_ROUNDS") or 200_000))
 FIELDS = ("serving", "tail", "late", "expired", "sent", "heard", "since", "answered")
 
 
@@ -119,20 +119,37 @@ class Checks:
 
 # -- T6.3 -------------------------------------------------------------------
 # Two light threads in each worker, each with an S of its own. A line is numbered while the lock is held, right after the write.
+# Every other worker takes the lock as 2.0.0-rc.5 did, one file for all queues: a `kong reload` to or from such a version mixes both.
 RACE = """
+local C, fd = require("ffi").C, nil
+local function old_lock(path, fn, limit)
+  fd = fd or C.wr_state_open(path, 64 + 524288, 420); assert(fd >= 0)
+  while C.wr_state_flock(fd, 2 + 4) ~= 0 do
+    if H.now() >= limit then return false, "busy" end
+    ngx.sleep(0.002)
+  end
+  if H.now() > limit then C.wr_state_flock(fd, 8); return false, "busy" end
+  local ok, a, b = pcall(fn); C.wr_state_flock(fd, 8); assert(ok, a); return true, a, b
+end
 local rounds, count, dir = %d, H.count, ngx.config.prefix() .. "c/"
 local function gen(i) return ("%%021d"):format(i) .. "A" end
 math.randomseed(ngx.worker.pid())
 local function one(id)
-  local m, cur = H.memory(3), nil
+  local m, cur, mine = H.memory(3), nil, 0
+  count:incr("ready", 1, 0); while count:get("ready") < %d do ngx.sleep(0.001) end      -- all start together
   local clock = function() local t = H.now(); cur.t = t; return t end
-  local lock = { run = function(_, fn, wait)
-    return m.lock:run(function() local r = fn(); cur.ord = count:incr("ord", 1, 0); cur.raw = m.dict:get(m.key); return r end, wait)
+  local old = ngx.worker.id() %% 2 == 1
+  local lock = { run = function(_, fn, limit, queue, time)
+    local function step()
+      local r = fn(); cur.ord = count:incr("ord", 1, 0); cur.raw = m.dict:get(m.key); count:incr(old and "old" or "new", 1, 0); mine = mine + 1; return r
+    end
+    if old then return old_lock(m.lock.path, step, limit) end
+    return m.lock:run(step, limit, queue, time)
   end }
   local spy = setmetatable({}, { __index = function(_, call) return function(_, k, ...) m.key = k; return m.dict[call](m.dict, k, ...) end end })
   local S = require("kong.plugins.waiting-room.state").new({ dict = spy, lock = lock, clock = clock })
   local f = assert(io.open(dir .. "race." .. ngx.worker.id() .. "." .. id, "w")); local out, calls, refused, i = {}, {}, 0, 0
-  while (count:get("ord") or 0) < rounds do
+  while mine < 10 or (count:get("ord") or 0) < rounds do
     i = i + 1; cur = {}
     if #calls == 0 or #calls < 5 and math.random() < 0.5 then
       local c = S:begin(m.q)
@@ -171,7 +188,7 @@ def one_node():
 
 
 def race(box, checks):
-    refused = box.every(RACE % ROUNDS, timeout=300)
+    refused = box.every(RACE % (ROUNDS, 2 * WORKERS), timeout=300)
     steps = sorted((line.split(" ") for line in box.sh("cat /tmp/h/c/race.*").split("\n") if line), key=lambda f: int(f[0]))
     order, numbers, back, serial, kinds = [], [], [], [], {"used": 0, "dropped": 0, "changed": 0}
     if [int(f[0]) for f in steps] != list(range(1, len(steps) + 1)):
@@ -210,6 +227,8 @@ def race(box, checks):
         before = s
     note = "%d steps, %s, %d waits for the lock given up" % (len(steps), ", ".join("%d replies %s" % (n, k) for k, n in kinds.items()), sum(refused.values()))
     checks.case("T6.3 every step is counted once (%s)" % note, order)
+    kept = {k: int(box.run(0, "return H.count:get('%s') or 0" % k)) for k in ("old", "new")}
+    checks.case("T42 workers that lock as 2.0.0-rc.5 did worked among ours (%d steps, ours %d)" % (kept["old"], kept["new"]), [kept] if min(kept.values()) < 10 * WORKERS else [])
     checks.case("T6.3 no call number twice, and the times follow the numbers", numbers)
     checks.case("T6.3 serving and answered never go back", back)
     checks.case("T6.3 the same as one step after another, by the rules of the model", serial)
@@ -225,13 +244,13 @@ HOLD = {
     "apply": "local m = H[%d]; local c = m.S:begin(m.q); m.armed = true; return { no = c.no, ok = m.S:apply(m.q, c, H.reply(200, 1)) }",
 }
 STEP = "local m = H[%d]; local c, err = m.S:begin(m.q); if not c then return { err = err } end; return { no = c.no, ok = m.S:apply(m.q, c, H.reply(300)) }"
-# What the other workers do for 4 s while one is stopped with the lock.
+# What the other workers do for 4 s while one is stopped with the lock. Their replies are 1.5 s old, so that they wait 0.2 s for it.
 OTHERS = """
 local m, r = H[%d], { begun = 0, applied = 0, wrong = 0, tries = 0, reads = 0 }; local was, stop = m.string(), H.now() + 4000000
 local c = { no = 4, made = 0, gen = ("A"):rep(22) }
 while H.now() < stop do
   if m.S:begin(m.q) then r.begun = r.begun + 1 end
-  c.made = H.now(); if m.S:apply(m.q, c, H.reply(999)) then r.applied = r.applied + 1 end
+  c.made = H.now() - 1500000; if m.S:apply(m.q, c, H.reply(999)) then r.applied = r.applied + 1 end
   r.tries = r.tries + 1
   for _ = 1, 20 do
     local g = m.S:get(m.q); r.reads = r.reads + 1

@@ -10,7 +10,18 @@ local Q, Q2 = { id = "aaaaaaaaaaaa", name = "a" }, { id = "bbbbbbbbbbbb", name =
 local START = 7000000000123        -- 81 days of uptime, in microseconds
 local now
 local function clock() return now end
+-- That clock goes on while somebody sleeps, so that a lock which is never free makes a case red instead of keeping it for ever.
+local nginx_sleep = ngx.sleep
+function ngx.sleep(s) now = (now or START) + s * SEC; return nginx_sleep(s) end
 local function own_lock() return state.new_lock(LOCK) end
+local function real() ngx.update_time(); return ngx.now() * SEC end          -- a clock that goes on, for those who wait
+-- The lock of Q as another worker has it: with it, runs fn; and is it free?
+local function hold(fn) return own_lock():run(fn, real() + 0.2 * SEC, Q.id, real) end
+local function is_free() return (own_lock():run(function() end, 0, Q.id, function() return 0 end)) end
+-- Does nobody hold the file that all queues share, not even shared?
+local function nobody()
+  local C = require("ffi").C; local fd = C.wr_state_open(LOCK, 64 + 524288, 420); local free = C.wr_state_flock(fd, 2 + 4) == 0; C.wr_state_close(fd); return free
+end
 -- A dict that takes only the calls that can never push out a key, and checks what is written.
 local CALLS = { get = true, safe_add = true, safe_set = true, replace = true }
 local function guard(d, seen)
@@ -23,7 +34,7 @@ local function guard(d, seen)
 end
 local function fresh(o)
   o = o or {}; now = START; local d = o.dict or dict; d:flush_all(); d:flush_expired()
-  return state.new({ dict = guard(d, o.seen), lock = o.lock or own_lock(), clock = clock })
+  return state.new({ dict = guard(d, o.seen), lock = o.lock or own_lock(), clock = o.clock or clock })
 end
 local FIELDS = { "serving", "tail", "late", "expired", "sent", "heard", "since", "answered" }
 local function parse(v)
@@ -189,47 +200,83 @@ it("T6.7 a reply is used until exactly 1.7 s after the call, then dropped whole"
   end
 end)
 it("T6.7 both times are read once the lock is held", function()
-  local late, waits = 0, {}
-  local slow = { run = function(_, fn, wait) waits[#waits + 1] = wait; now = now + late; return true, fn() end }
+  local late, limits = 0, {}
+  local slow = { run = function(_, fn, limit) limits[#limits + 1] = limit; now = now + late; return true, fn() end }
   local S = fresh({ lock = slow }); late = 0.15 * SEC; local c = S:begin(Q); eq(c.made, START + late, "made")
   now = c.made + 1.6 * SEC; eq(S:apply(Q, c, reply()), false, "1.75 s when the lock is taken"); eq(raw().heard, 0)
-  eq(waits, { 0.2, 0.2 }, "longest wait for the lock, in seconds")
+  eq(limits, { START + 0.2 * SEC, c.made + 1.7 * SEC }, "until when they wait for the lock: 0.2 s, and as long as the reply can be used")
 end)
 it("T6.7 no lock within 0.2 s: begin says why, apply returns false, nothing is written; get needs no lock", function()
-  local seen = {}; local S = settled({ seen = seen }); local c = S:begin(Q); local before = string_of()
-  local held = own_lock():run(function()
+  local seen = {}; local S = settled({ seen = seen, clock = real }); local c = S:begin(Q); local before = string_of()
+  local held = hold(function()
     for _, call in ipairs({ function() local r, err = S:begin(Q); eq(r, nil); eq(type(err), "string"); eq(#err > 0, true) end,
-                            function() eq(S:apply(Q, c, reply({ serving = 999 })), false) end }) do
-      ngx.update_time(); local t = ngx.now(); call(); ngx.update_time(); near(ngx.now() - t, 0.2, 0.1, "wait")
+                            function() c.made = real() - 1.5 * SEC; eq(S:apply(Q, c, reply({ serving = 999 })), false) end }) do   -- 0.2 s are left
+      local t = real(); call(); near(real() - t, 0.2 * SEC, 0.1 * SEC, "wait")
     end
     for i = #seen, 1, -1 do seen[i] = nil end
     eq(S:get(Q).serving, 100); eq(seen, { "get" }, "get is one read")
-  end, 0.2)
+  end)
   eq(held, true); eq(string_of(), before); eq(S:begin(Q).no, 3, "no number is lost")
 end)
 it("T6.7 a lock that is waited for is taken as soon as it is free", function()
-  local S = settled(); local t = ngx.thread.spawn(function() own_lock():run(function() ngx.sleep(0.05) end, 0.2) end)
+  local S = settled({ clock = real }); local t = ngx.thread.spawn(hold, function() ngx.sleep(0.05) end)
   eq(S:begin(Q).no, 2); assert(ngx.thread.wait(t))
 end)
 it("T6.7 a lock that is free only after 0.2 s is not taken, also when nobody could look at the limit in between", function()
-  local S = settled(); local before = string_of()
-  local t = ngx.thread.spawn(function() own_lock():run(function()
+  local S = settled({ clock = real }); local before = string_of()
+  local t = ngx.thread.spawn(hold, function()
     ngx.sleep(0.15); ngx.update_time(); local from = ngx.now(); while ngx.now() - from < 0.1 do ngx.update_time() end -- the worker is busy
-  end, 0.2) end)
+  end)
   local r, err = S:begin(Q); eq(r, nil); eq(type(err), "string"); assert(ngx.thread.wait(t)); eq(string_of(), before)
-  eq((own_lock():run(function() end, 0)), true, "free for another open file, as another worker has"); eq(S:begin(Q).no, 2)
+  eq(is_free(), true, "free for another open file, as another worker has"); eq(S:begin(Q).no, 2)
 end)
 it("T6.7 the limit counts for the first try too: a worker may be stopped just before it", function()
-  local lock, ran, late = own_lock(), 0, 0          -- a limit under a microsecond away: the clock often passes it during the first try
-  for _ = 1, 2000 do
-    local ok, err = lock:run(function() ran = ran + 1 end, 1e-9)
-    if not ok then late = late + 1; eq(type(err), "string") end
+  local ran = 0; local function run(limit) return own_lock():run(function() ran = ran + 1 end, limit, Q.id, function() return 7 end) end
+  eq(run(7), true); eq(ran, 1); local ok, err = run(6); eq(ok, false); eq(type(err), "string"); eq(ran, 1, "a late one does not run the function"); eq(is_free(), true)
+end)
+it("T42 a queue waits for no other queue, but for the few that share its lock file", function()
+  local S, waited = fresh({ clock = real }), 0
+  hold(function() for i = 1, 40 do if not S:begin({ id = ngx.md5(tostring(i)):sub(1, 12), name = "q" }) then waited = waited + 1 end end end)
+  eq(waited <= 6, true, waited .. " of 40 queues waited for the lock of another one")
+end)
+it("T42 a reply that came soon gets the lock also when that takes longer than 0.2 s", function()
+  fresh(); local S = state.new({ dict = guard(dict), lock = own_lock() }); local c = S:begin(Q)
+  local t = ngx.thread.spawn(hold, function() ngx.sleep(0.4) end)
+  eq(S:apply(Q, c, reply()), true); assert(ngx.thread.wait(t)); eq(raw().heard, 1)
+end)
+it("T42 a worker that is away between two looks at the clock uses a reply that is still good, and no other one", function()
+  for away, used in pairs({ [0.9] = true, [1.6] = true, [1.8] = false }) do
+    for look = 1, 2 do                    -- after the lock was taken, and once more before the reply is used
+      local looks, on = 0, false
+      local S = fresh({ clock = function() if on then looks = looks + 1; if looks == look then now = now + away * SEC end end return now end })
+      local c = S:begin(Q); on = true; eq(S:apply(Q, c, reply()), used, ("%s s, look %d"):format(away, look)); eq(looks >= look, true, "looks")
+    end
   end
-  eq(late > 0, true, "none was late"); eq(ran + late, 2000, "a late one does not run the function"); eq((own_lock():run(function() end, 0)), true)
+end)
+it("T42 a reply that is too old does not wait for the lock", function()
+  local S = fresh({ clock = real }); local c, sleeps, sleep = S:begin(Q), 0, ngx.sleep; c.made = c.made - 1.8 * SEC
+  local held = hold(function()
+    ngx.sleep = function(s) sleeps = sleeps + 1; return sleep(s) end; local ok, r = pcall(S.apply, S, Q, c, reply()); ngx.sleep = sleep
+    eq(ok, true, tostring(r)); eq(r, false)
+  end)
+  eq(held, true); eq(sleeps, 0, "times that it waited")
+end)
+-- `kong reload` from one version to the next: for some seconds the old workers and the new ones share the dict.
+it("T42 a worker of 2.0.0-rc.5 or older, which locks one file for all queues, and one of ours keep each other out", function()
+  local ffi = require "ffi"; fresh(); local S = state.new({ dict = guard(dict), lock = own_lock() })
+  local fd = ffi.C.wr_state_open(LOCK, 64 + 524288, 420); local function old() return ffi.C.wr_state_flock(fd, 2 + 4) == 0 end
+  assert(hold(function() eq(old(), false, "the old one gets in while ours works") end))
+  eq(old(), true, "free again"); eq((S:begin(Q)), nil, "ours gets in while the old one works"); eq((S:begin(Q2)), nil, "the same for another queue")
+  ffi.C.wr_state_flock(fd, 8); eq(S:begin(Q).no, 1); eq(S:begin(Q2).no, 1)
+  hold(function() error("boom") end); eq(old(), true, "free after an error"); ffi.C.wr_state_flock(fd, 8)
+  assert(hold(function() eq(is_free(), false, "two of ours, one queue") end))
+  eq(old(), true, "free after one of ours had to give up"); ffi.C.wr_state_close(fd)
 end)
 it("T6.7 the lock: the result of the function, and free again after an error in it", function()
-  local lock = own_lock(); local ok, r = lock:run(function() return "x" end, 0.2); eq(ok, true); eq(r, "x")
-  local bad, err = lock:run(function() error("boom") end, 0.2); eq(bad, false); eq(tostring(err):find("boom", 1, true) ~= nil, true, tostring(err)); eq((own_lock():run(function() end, 0)), true)
+  local ok, r = hold(function() return "x" end); eq(ok, true); eq(r, "x")
+  local held, why = own_lock():run(function() end, 0, Q.id, function() error("no time") end); eq(held, false); eq(is_free() and nobody(), true, "free after an error of the clock")
+  eq(tostring(why):find("no time", 1, true) ~= nil, true, tostring(why))
+  local bad, err = hold(function() error("boom") end); eq(bad, false); eq(tostring(err):find("boom", 1, true) ~= nil, true, tostring(err)); eq(is_free() and nobody(), true)
 end)
 it("T6.7 a lock file that cannot be opened: begin names it, apply returns false, no error is thrown", function()
   local path = "/no/such/directory/x.lock"; local S = fresh({ lock = state.new_lock(path) }); local c, err = S:begin(Q)

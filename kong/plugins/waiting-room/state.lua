@@ -10,10 +10,14 @@ pcall(ffi.cdef, [[
   int wr_state_close(int) __asm__("close");
 ]])
 local C = ffi.C
-local SEC, WAIT = 1000000, 0.2
+local SEC = 1000000
+local WAIT = 0.2 * SEC         -- longest wait for the lock before a call
 local QUIET = 2 * SEC          -- Redis counts as there this long after the newest answered call was made
 local GIVE_UP = 1700000        -- 1.5 s for the call plus 0.2 s for the lock: later, the number may be of a primary that is gone
-local LOCK_EX, LOCK_NB, LOCK_UN = 2, 4, 8
+local LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN = 1, 2, 4, 8
+-- Lock files of a node. With one for all queues, 32 workers that served 100 queues gave up waiting for it 2,000 times in 10 s:
+-- on a busy machine a worker often loses its CPU with the lock in its hands.
+local GROUPS = 32
 local O_CREAT_CLOEXEC = 64 + 524288          -- read only is enough for flock, so a file of another user works too
 local BUSY = "the lock of the state is busy: "
 local BLANK = ("."):rep(22)    -- no generation yet; a dot is not a character of base64url, and not a space (readers split on spaces)
@@ -33,32 +37,53 @@ function state.new_lock(path) return setmetatable({ path = path }, Lock) end
 
 -- flock belongs to the open file description, which workers forked from one parent would share: each process opens its own.
 -- The light threads of one worker share the descriptor and so never block each other, which is fine: nothing yields inside.
-function Lock:open()
+function Lock:open(suffix)
   local pid = ngx.worker.pid()
-  if self.pid == pid then return self.fd end
-  if self.fd then C.wr_state_close(self.fd); self.fd = nil end
-  local fd = C.wr_state_open(self.path, O_CREAT_CLOEXEC, 420)
-  if fd < 0 then return nil, ("cannot open the lock file %s (errno %d)"):format(self.path, ffi.errno()) end
-  self.pid, self.fd = pid, fd
+  if self.pid ~= pid then
+    for _, fd in pairs(self.fds or {}) do C.wr_state_close(fd) end
+    self.pid, self.fds = pid, {}
+  end
+  if self.fds[suffix] then return self.fds[suffix] end
+  local path = self.path .. suffix
+  local fd = C.wr_state_open(path, O_CREAT_CLOEXEC, 420)
+  if fd < 0 then return nil, ("cannot open the lock file %s (errno %d)"):format(path, ffi.errno()) end
+  self.fds[suffix] = fd
   return fd
 end
 
+-- Two files: the one of the group of the queue, and the one without a suffix, which our workers share. Up to 2.0.0-rc.5 a worker
+-- locks only that one, for itself alone, and during a `kong reload` to or from such a version both kinds work on the same dict.
+local function try(all, fd)
+  if C.wr_state_flock(all, LOCK_SH + LOCK_NB) ~= 0 then return false end
+  if C.wr_state_flock(fd, LOCK_EX + LOCK_NB) == 0 then return true end
+  C.wr_state_flock(all, LOCK_UN)
+  return false
+end
+
+local function free(all, fd)
+  C.wr_state_flock(fd, LOCK_UN)
+  C.wr_state_flock(all, LOCK_UN)
+end
+
 -- Not a lock with an end in the dict: a worker that sleeps past the end and wakes up would write old numbers over new ones.
-function Lock:run(fn, wait)
-  local fd, err = self:open()
+-- Runs fn with the lock of queue `id`, if it gets that by `limit`, a time of `clock`. Tries at least once.
+function Lock:run(fn, limit, id, clock)
+  local all, err = self:open("")
+  if not all then return false, err end
+  local fd
+  fd, err = self:open("." .. ngx.crc32_short(id) % GROUPS)
   if not fd then return false, err end
-  local limit = monotonic() + wait * SEC
-  while C.wr_state_flock(fd, LOCK_EX + LOCK_NB) ~= 0 do
-    if monotonic() >= limit then return false, BUSY .. self.path end
+  while not try(all, fd) do
+    if clock() >= limit then return false, BUSY .. self.path end
     ngx.sleep(0.002)          -- gives the worker away; a spin would stop all its other requests
   end
-  if wait > 0 and monotonic() > limit then    -- the worker was away or stopped past its limit; 0 is one try with no limit
-    C.wr_state_flock(fd, LOCK_UN)
-    return false, BUSY .. self.path
-  end
-  local ok, a, b = pcall(fn)
-  C.wr_state_flock(fd, LOCK_UN)
-  if not ok then return false, a end
+  local ok, in_time, a, b = pcall(function()
+    if clock() > limit then return false end  -- the worker was away or stopped past its limit
+    return true, fn()
+  end)
+  free(all, fd)
+  if not ok then return false, in_time end
+  if not in_time then return false, BUSY .. self.path end
   return true, a, b
 end
 
@@ -100,7 +125,7 @@ function S:begin(q)
     if not done then return nil, why end
     return { no = r.sent, made = made, gen = gen_of(r.gen), known = r.known, serving = r.serving, tail = r.tail,
              late = r.late, expired = r.expired }
-  end, WAIT)
+  end, clock() + WAIT, q.id, clock)
   if not ok then return nil, c end
   return c, err
 end
@@ -128,7 +153,7 @@ function S:apply(q, sent, rep)
       used = false
     end
     return save(dict, key, r) and used
-  end, WAIT)
+  end, sent.made + GIVE_UP, q.id, clock)      -- to the last moment: a reply that is not written down loses its numbers
   return ok and used == true
 end
 

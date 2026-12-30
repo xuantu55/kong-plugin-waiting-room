@@ -4,6 +4,17 @@ All notable changes to the waiting-room plugin are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [2.0.0-rc.6] - 2026-12-30
+
+- Fixed: on a node with many workers and many busy queues, a few guests got 503
+  `unavailable`, and a few numbers were given to nobody. All queues of a node
+  shared one lock file. There are 32 more now, `waiting-room.lock.0` to `.31` in
+  the prefix of Kong. With 32 workers and 100 busy queues, 84 of about 57,000
+  requests failed in a test, and 0 to 4 do now.
+- A node that is that busy may answer later than before: with an answer of Redis
+  in hand it waits for its lock until 1.7 s after the call was made. Before, it
+  gave up after 0.2 s, and the guest got 503.
+
 ## [2.0.0-rc.5] - 2026-12-30
 
 - Fixed: a request that was under way while Kong loaded a configuration in which
@@ -76,6 +87,7 @@ The old design. Do not use it: when many people in a row take a place and
 leave, the queue can stand still for minutes, until their places expire. It
 gets no more fixes. Its files and its changelog are at the tag.
 
+[2.0.0-rc.6]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.6
 [2.0.0-rc.5]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.5
 [2.0.0-rc.4]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.4
 [2.0.0-rc.3]: https://github.com/xuantu55/kong-plugin-waiting-room/releases/tag/v2.0.0-rc.3

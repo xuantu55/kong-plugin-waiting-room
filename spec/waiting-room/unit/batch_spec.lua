@@ -132,7 +132,8 @@ it("T9.1 a busy queue sends 0.1 s after the last lot was sent", function()
   local r = rig(); local g = {}
   for i = 1, 40 do g[i] = r.guest("u" .. i); ngx.sleep(0.01) end
   all(g); assert(#r.calls >= 4 and #r.calls <= 7, #r.calls .. " calls in 0.4 s")
-  for i = 2, #r.calls do local d = r.calls[i].at - r.calls[i - 1].at; assert(d >= 0.098 and d < 0.16, "gap " .. d) end
+  -- A timer of nginx counts from the time that nginx has kept, so on a busy machine it comes a few ms early.
+  for i = 2, #r.calls do local d = r.calls[i].at - r.calls[i - 1].at; assert(d >= 0.09 and d < 0.16, "gap " .. d) end
   eq(count(r.out), 40); eq(r.issued, 40)
 end)
 it("T9.1 the 0.1 s count from the sending, not from the reply", function()
